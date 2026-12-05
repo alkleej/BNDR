@@ -17,7 +17,7 @@ function dateLabel(value) {
   return new Intl.DateTimeFormat('ar-SA', { dateStyle: 'medium' }).format(new Date(value));
 }
 
-export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, isStaff, onReview, compact = false }) {
+export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, serviceNames = {}, taskNames = {}, reviewHistoryBySubmission = {}, latestRevisionByParent = {}, isStaff, onReview, onResubmit, compact = false }) {
   const [previewSubmission, setPreviewSubmission] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [signedUrl, setSignedUrl] = useState('');
@@ -55,7 +55,15 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
         <tbody>{items.map((item) => {
           const files = filesBySubmission[item.id] || [];
           return <tr key={item.id}>
-            <td><strong>{item.title || 'عمل بدون عنوان'}</strong>{item.review_note && <small className="review-note-inline">ملاحظة: {item.review_note}</small>}</td>
+            <td>
+              <strong>{item.title || 'عمل بدون عنوان'}</strong>
+              {(serviceNames[item.service_id] || taskNames[item.task_id]) && <small className="review-context-line">{serviceNames[item.service_id] || 'عمل عام'}{taskNames[item.task_id] ? ` · التكليف: ${taskNames[item.task_id]}` : ''}</small>}
+              {item.revision_of && <small className="review-revision-badge">نسخة معادة بعد طلب التعديل</small>}
+              {item.review_note && <small className="review-note-inline">آخر ملاحظة: {item.review_note}</small>}
+              {latestRevisionByParent[item.id] && <small className="review-resubmitted-note">أُعيد التسليم بتاريخ {dateLabel(latestRevisionByParent[item.id].submitted_at || latestRevisionByParent[item.id].created_at)}</small>}
+              {reviewHistoryBySubmission[item.id]?.length > 0 && <details className="review-history-details"><summary>سجل المراجعة ({reviewHistoryBySubmission[item.id].length})</summary><div className="review-history-list">{reviewHistoryBySubmission[item.id].map((entry) => <span key={entry.id}><strong>{statusLabels[entry.action] || entry.action}</strong><small>{entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}</small>{entry.details?.note && <em>{entry.details.note}</em>}</span>)}</div></details>}
+              {!isStaff && item.status === 'needs_revision' && <button type="button" className="mini-action revise review-resubmit-button" onClick={() => onResubmit?.(item)}>إعادة التسليم بعد التعديل</button>}
+            </td>
             {isStaff && <td>{teacherNames[item.teacher_id] || '—'}</td>}
             <td><span className={`status-badge status-${item.status || 'draft'}`}><span />{statusLabels[item.status] || statusLabels.draft}</span></td>
             <td>{dateLabel(item.submitted_at || item.created_at)}</td>
