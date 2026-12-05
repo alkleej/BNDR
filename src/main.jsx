@@ -28,6 +28,7 @@ const navItems = [
 ];
 const statusLabels = { draft: 'مسودة', submitted: 'قيد المراجعة', in_review: 'قيد المراجعة', approved: 'معتمد', needs_revision: 'مطلوب تعديل' };
 const roleLabels = { teacher: 'معلم', supervisor: 'مشرف', admin: 'إدارة' };
+const appBaseUrl = import.meta.env.BASE_URL;
 
 function dateLabel(value) {
   if (!value) return '—';
@@ -126,7 +127,7 @@ function App() {
   async function resetPassword() {
     const email = document.querySelector('#login-email')?.value;
     if (!email) return setError('أدخل بريدك الإلكتروني أولًا لاستعادة كلمة المرور.');
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}${appBaseUrl}` });
     setError(resetError ? 'تعذر إرسال رابط الاستعادة. تحقق من إعدادات البريد.' : 'إذا كان البريد مسجلًا، فستصلك تعليمات استعادة كلمة المرور.');
   }
 
@@ -185,7 +186,7 @@ function App() {
     <div className="app-shell" dir="rtl">
       {mobileNav && <button className="scrim" aria-label="إغلاق القائمة" onClick={() => setMobileNav(false)} />}
       <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
-        <div className="brand-lockup"><div className="brand-mark"><img src="/schoolportal-logo.svg" alt="" width="43" height="43" style={{ display: 'block', borderRadius: 14 }} /></div><div><strong>بوابة المعلم</strong><span>إدارة الأعمال التعليمية</span></div><button className="icon-button close-nav" onClick={() => setMobileNav(false)} aria-label="إغلاق"><X size={18} /></button></div>
+        <div className="brand-lockup"><div className="brand-mark"><img src={`${appBaseUrl}schoolportal-logo.svg`} alt="" width="43" height="43" style={{ display: 'block', borderRadius: 14 }} /></div><div><strong>بوابة المعلم</strong><span>إدارة الأعمال التعليمية</span></div><button className="icon-button close-nav" onClick={() => setMobileNav(false)} aria-label="إغلاق"><X size={18} /></button></div>
         <div className="side-label">القائمة الرئيسية</div>
         <nav className="side-nav" aria-label="التنقل الرئيسي">
           {navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${page === id ? 'active' : ''}`} onClick={() => { setPage(id); setMobileNav(false); }}><Icon size={18} /><span>{label}</span>{id === 'submissions' && pendingCount > 0 && <em>{pendingCount}</em>}</button>)}
