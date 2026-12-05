@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { getSupabaseConfigError, supabase, supabaseConfigured } from './lib/supabaseClient';
 import './styles.css';
+import { createRoot } from 'react-dom/client';
 
 const services = [
   { slug: 'achievement', title: 'ملف الإنجاز', description: 'اجمع شواهدك المهنية في سجل مرتب.', icon: BriefcaseBusiness, color: 'mint' },
@@ -226,6 +227,10 @@ function App() {
     </div>
   );
 }
+
+const rootElement = document.getElementById('root');
+if (!rootElement) throw new Error('تعذر العثور على عنصر #root لعرض التطبيق.');
+createRoot(rootElement).render(<App />);
 
 function StatCard({ icon: Icon, label, value, tone }) { return <article className="stat-card"><span className={`stat-icon ${tone}`}><Icon size={19} /></span><div><span>{label}</span><strong>{value}</strong></div><span className="stat-spark" aria-hidden="true" /></article>; }
 function ServiceCard({ service, onClick }) { const Icon = service.icon; return <button className="service-card" onClick={onClick}><span className={`service-icon ${service.color}`}><Icon size={21} /></span><span className="service-copy"><strong>{service.title}</strong><small>{service.description}</small></span><ArrowLeft className="service-arrow" size={16} /></button>; }
