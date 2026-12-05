@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">بوابة تسليم أعمال المعلمين</title>
+  <desc id="desc">كتاب مفتوح وعلامة اعتماد داخل دائرة بلون أخضر مزرق</desc>
+  <rect width="512" height="512" rx="112" fill="#123e46"/>
+  <circle cx="256" cy="256" r="176" fill="#185b63"/>
+  <path d="M128 176c53-18 95-8 128 21v171c-36-27-78-35-128-19V176Z" fill="#f7f4ea"/>
+  <path d="M384 176c-53-18-95-8-128 21v171c36-27 78-35 128-19V176Z" fill="#e9b96c"/>
+  <path d="M151 207c33-8 61-4 83 8v16c-25-12-53-16-83-8v-16Zm0 38c33-8 61-4 83 8v16c-25-12-53-16-83-8v-16Zm210-38c-23-5-43-5-62 0v16c19-5 39-5 62 0v-16Z" fill="#8ca9a5"/>
+  <path d="m302 298 24 24 53-59" fill="none" stroke="#123e46" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 196v171" stroke="#123e46" stroke-width="10" stroke-linecap="round" opacity=".2"/>
+</svg>
