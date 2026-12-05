@@ -1,0 +1,87 @@
+import { useState } from 'react';
+import { AlertCircle, Check, Download, Eye, FileText, LoaderCircle, X } from 'lucide-react';
+import { supabase } from '../lib/supabaseClient';
+
+const statusLabels = {
+  draft: 'مسودة',
+  submitted: 'بانتظار المراجعة',
+  in_review: 'قيد المراجعة',
+  approved: 'معتمد',
+  needs_revision: 'مطلوب تعديل',
+  rejected: 'مرفوض',
+};
+const reviewableStatuses = new Set(['submitted', 'in_review', 'needs_revision', 'rejected']);
+
+function dateLabel(value) {
+  if (!value) return '—';
+  return new Intl.DateTimeFormat('ar-SA', { dateStyle: 'medium' }).format(new Date(value));
+}
+
+export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, isStaff, onReview, compact = false }) {
+  const [previewSubmission, setPreviewSubmission] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [signedUrl, setSignedUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+
+  async function openFile(file) {
+    setSelectedFile(file);
+    setSignedUrl('');
+    setPreviewError('');
+    setPreviewLoading(true);
+    const { data, error } = await supabase.storage.from('works').createSignedUrl(file.storage_key, 120);
+    setPreviewLoading(false);
+    if (error || !data?.signedUrl) {
+      setPreviewError('تعذرت معاينة الملف. تحقق من صلاحية الحساب وسياسة الوصول للملفات الخاصة.');
+      return;
+    }
+    setSignedUrl(data.signedUrl);
+  }
+
+  function closePreview() {
+    setPreviewSubmission(null);
+    setSelectedFile(null);
+    setSignedUrl('');
+    setPreviewError('');
+  }
+
+  if (!items.length) {
+    return <div className="empty-state"><span><FileText size={20} /></span><h3>لا توجد تسليمات</h3><p>ستظهر الأعمال هنا فور إرسالها من المعلمين.</p></div>;
+  }
+
+  return <>
+    <div className={`responsive-table review-queue ${compact ? 'review-queue-compact' : ''}`}>
+      <table><thead><tr><th>العمل</th>{isStaff && <th>المعلم</th>}<th>الحالة</th><th>تاريخ الإرسال</th><th>المرفقات</th>{isStaff && <th>إجراءات</th>}</tr></thead>
+        <tbody>{items.map((item) => {
+          const files = filesBySubmission[item.id] || [];
+          return <tr key={item.id}>
+            <td><strong>{item.title || 'عمل بدون عنوان'}</strong>{item.review_note && <small className="review-note-inline">ملاحظة: {item.review_note}</small>}</td>
+            {isStaff && <td>{teacherNames[item.teacher_id] || '—'}</td>}
+            <td><span className={`status-badge status-${item.status || 'draft'}`}><span />{statusLabels[item.status] || statusLabels.draft}</span></td>
+            <td>{dateLabel(item.submitted_at || item.created_at)}</td>
+            <td>{files.length ? <button type="button" className="mini-action review-preview" onClick={() => { setPreviewSubmission(item); setSelectedFile(null); setSignedUrl(''); setPreviewError(''); }}><Eye size={14} /> معاينة ({files.length})</button> : <span className="muted-text">لا يوجد ملف</span>}</td>
+            {isStaff && <td><div className="review-actions">{reviewableStatuses.has(item.status) ? <>
+              <button type="button" className="mini-action approve" onClick={() => onReview(item.id, 'approved')}><Check size={13} /> اعتماد</button>
+              <button type="button" className="mini-action revise" onClick={() => onReview(item.id, 'needs_revision')}>طلب تعديل</button>
+              <button type="button" className="mini-action reject" onClick={() => onReview(item.id, 'rejected')}><X size={13} /> رفض</button>
+            </> : <span className="muted-text">لا إجراء</span>}</div></td>}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+
+    {previewSubmission && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closePreview(); }}>
+      <section className="modal-card review-preview-modal" role="dialog" aria-modal="true" aria-label={`مرفقات ${previewSubmission.title}`}>
+        <header className="modal-header"><div><h2>معاينة ملفات التسليم</h2><p>{previewSubmission.title}</p></div><button className="icon-button" type="button" onClick={closePreview} aria-label="إغلاق"><X size={18} /></button></header>
+        <div className="preview-file-list">{(filesBySubmission[previewSubmission.id] || []).map((file) => <button type="button" key={file.id} className={`preview-file-option ${selectedFile?.id === file.id ? 'selected' : ''}`} onClick={() => openFile(file)}><FileText size={16} /><span><strong>{file.file_name}</strong><small>{file.mime_type || 'نوع غير محدد'} · {file.size_bytes ? `${(file.size_bytes / 1024 / 1024).toFixed(2)} ميغابايت` : 'الحجم غير متاح'}</small></span><Eye size={15} /></button>)}</div>
+        {previewLoading && <div className="preview-loading"><LoaderCircle size={19} className="spin" /> جارٍ طلب رابط آمن قصير العمر…</div>}
+        {previewError && <div className="notice notice-error preview-error"><AlertCircle size={17} /><span>{previewError}</span></div>}
+        {signedUrl && selectedFile && <div className="preview-content">
+          <div className="preview-content-heading"><strong>{selectedFile.file_name}</strong><a className="mini-action review-download" href={signedUrl} target="_blank" rel="noreferrer"><Download size={14} /> فتح أو تنزيل</a></div>
+          {selectedFile.mime_type?.startsWith('image/') ? <img className="preview-image" src={signedUrl} alt={`معاينة ${selectedFile.file_name}`} /> : selectedFile.mime_type === 'application/pdf' || selectedFile.file_name.toLowerCase().endsWith('.pdf') ? <iframe className="preview-pdf" title={`معاينة ${selectedFile.file_name}`} src={signedUrl} /> : <div className="preview-office-note"><FileText size={22} /><p>المعاينة المباشرة لهذا النوع غير مدعومة في المتصفح. استخدم «فتح أو تنزيل» لعرض الملف في جهازك.</p></div>}
+          <small className="signed-url-note">الرابط مؤقت وينتهي خلال دقيقتين، ولا يجعل الملف عامًا.</small>
+        </div>}
+      </section>
+    </div>}
+  </>;
+}

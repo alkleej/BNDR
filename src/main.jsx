@@ -8,7 +8,9 @@ import {
 } from 'lucide-react';
 import { getSupabaseConfigError, supabase, supabaseConfigured } from './lib/supabaseClient';
 import TeacherAdmin from './components/TeacherAdmin';
+import ReviewQueue from './components/ReviewQueue';
 import './styles.css';
+import './components/admin-workflows.css';
 import { createRoot } from 'react-dom/client';
 
 const services = [
@@ -28,7 +30,7 @@ const navItems = [
   { id: 'tasks', label: 'المهام الأسبوعية', icon: ClipboardList },
   { id: 'visits', label: 'الزيارات الفنية', icon: CalendarDays },
 ];
-const statusLabels = { draft: 'مسودة', submitted: 'قيد المراجعة', in_review: 'قيد المراجعة', approved: 'معتمد', needs_revision: 'مطلوب تعديل' };
+const statusLabels = { draft: 'مسودة', submitted: 'بانتظار المراجعة', in_review: 'قيد المراجعة', approved: 'معتمد', needs_revision: 'مطلوب تعديل', rejected: 'مرفوض' };
 const roleLabels = { teacher: 'معلم', supervisor: 'مشرف', admin: 'إدارة' };
 const appBaseUrl = import.meta.env.BASE_URL;
 const authAliasDomain = 'accounts.schoolportal.invalid';
@@ -60,6 +62,11 @@ function App() {
   const [creatingTeacher, setCreatingTeacher] = useState(false);
   const [updatingTeacher, setUpdatingTeacher] = useState(false);
   const [teacherCredentials, setTeacherCredentials] = useState(null);
+  const [submissionFiles, setSubmissionFiles] = useState([]);
+  const [archivingTeacherId, setArchivingTeacherId] = useState('');
+  const [reviewDialog, setReviewDialog] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewing, setReviewing] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
   function setPage(nextPage) {
     setPageState(nextPage);
@@ -76,10 +83,18 @@ function App() {
       supabase.from('profiles').select('id,full_name,role,subject,department,is_active').eq('id', userId).maybeSingle(),
       supabase.from('account_login_ids').select('login_id').eq('user_id', userId).maybeSingle(),
     ]);
-    if (profileResult.error || loginIdResult.error) setError('تعذر تحميل بيانات الحساب. تحقق من تطبيق migration وسياسات RLS.');
-    setProfile(profileResult.data || null);
+    if (profileResult.error) { setError('تعذر تحميل بيانات الحساب. تحقق من الاتصال وسياسات RLS.'); return null; }
+    if (!profileResult.data || profileResult.data.is_active !== true) {
+      setProfile(null);
+      setLoginId('');
+      setError(profileResult.data ? 'هذا الحساب مؤرشف؛ تم إنهاء الجلسة. تواصل مع الإدارة لاستعادته.' : 'لا يوجد ملف نشط مرتبط بهذا الحساب؛ تم إنهاء الجلسة.');
+      await supabase.auth.signOut();
+      return null;
+    }
+    if (loginIdResult.error) setError('تعذر تحميل رقم الدخول المرتبط بالحساب.');
+    setProfile(profileResult.data);
     setLoginId(loginIdResult.data?.login_id || '');
-    return profileResult.data || null;
+    return profileResult.data;
   }, []);
 
   const loadWorkspace = useCallback(async (user, role) => {
@@ -101,6 +116,14 @@ function App() {
     ]);
     if (subRes.error) setError('تعذر تحميل التسليمات. راجع migration وصلاحيات RLS.');
     setSubmissions(subRes.data || []);
+    const submissionIds = (subRes.data || []).map((item) => item.id);
+    if (submissionIds.length) {
+      const { data: fileRows, error: filesError } = await supabase.from('submission_files')
+        .select('id,submission_id,storage_key,file_name,mime_type,size_bytes,created_at')
+        .in('submission_id', submissionIds).order('created_at', { ascending: false }).limit(500);
+      if (filesError) setError('تعذر تحميل مرفقات التسليمات. تحقق من صلاحيات المراجعة وسياسة الملفات.');
+      setSubmissionFiles(fileRows || []);
+    } else setSubmissionFiles([]);
     setAnnouncements(annRes.data || []);
     setTasks(taskRes.data || []);
     setVisits(visitRes.data || []);
@@ -134,8 +157,15 @@ function App() {
       } else setTeachers([]);
     } else {
       setAdminSummary(null);
-      setTeacherNames({});
       setTeachers([]);
+      if (role === 'supervisor') {
+        const teacherIds = [...new Set((subRes.data || []).map((item) => item.teacher_id).filter(Boolean))];
+        if (teacherIds.length) {
+          const { data: teacherRows, error: teacherError } = await supabase.from('profiles').select('id,full_name').in('id', teacherIds);
+          if (teacherError) setError('تعذر تحميل أسماء أصحاب الأعمال ضمن نطاق الإشراف.');
+          setTeacherNames(Object.fromEntries((teacherRows || []).map((row) => [row.id, row.full_name || 'معلم'])));
+        } else setTeacherNames({});
+      } else setTeacherNames({});
     }
     setRefreshing(false);
   }, []);
@@ -146,7 +176,7 @@ function App() {
     if (data.session) {
       setSession(data.session);
       const loadedProfile = await loadProfile(data.session.user.id);
-      await loadWorkspace(data.session.user, loadedProfile?.role);
+      if (loadedProfile?.is_active) await loadWorkspace(data.session.user, loadedProfile.role);
     }
   }, [loadProfile, loadWorkspace]);
 
@@ -158,7 +188,7 @@ function App() {
       setSession(data.session);
       if (data.session) {
         const loadedProfile = await loadProfile(data.session.user.id);
-        await loadWorkspace(data.session.user, loadedProfile?.role);
+        if (loadedProfile?.is_active) await loadWorkspace(data.session.user, loadedProfile.role);
       }
       if (mounted) setLoading(false);
     });
@@ -166,10 +196,10 @@ function App() {
       setSession(nextSession);
       if (nextSession) {
         queueMicrotask(() => {
-          loadProfile(nextSession.user.id).then((loadedProfile) => loadWorkspace(nextSession.user, loadedProfile?.role));
+          loadProfile(nextSession.user.id).then((loadedProfile) => loadedProfile?.is_active ? loadWorkspace(nextSession.user, loadedProfile.role) : null);
         });
       } else {
-        setProfile(null); setLoginId(''); setSubmissions([]); setTasks([]); setVisits([]); setAnnouncements([]); setAdminSummary(null); setTeacherNames({}); setTeachers([]); setTeacherCredentials(null);
+        setProfile(null); setLoginId(''); setSubmissions([]); setSubmissionFiles([]); setTasks([]); setVisits([]); setAnnouncements([]); setAdminSummary(null); setTeacherNames({}); setTeachers([]); setTeacherCredentials(null);
       }
     });
     return () => { mounted = false; listener.subscription.unsubscribe(); };
@@ -177,6 +207,11 @@ function App() {
 
   const isStaff = profile?.role === 'admin' || profile?.role === 'supervisor';
   const visibleSubmissions = useMemo(() => submissions.filter((item) => `${item.title || ''} ${statusLabels[item.status] || item.status}`.toLowerCase().includes(search.toLowerCase())), [submissions, search]);
+  const filesBySubmission = useMemo(() => submissionFiles.reduce((map, file) => {
+    map[file.submission_id] ||= [];
+    map[file.submission_id].push(file);
+    return map;
+  }, {}), [submissionFiles]);
   const pendingCount = submissions.filter((item) => ['submitted', 'in_review'].includes(item.status)).length;
 
   async function signIn(event) {
@@ -233,11 +268,40 @@ function App() {
 
   async function reviewSubmission(id, status) {
     if (!supabase) return;
-    const note = window.prompt(status === 'approved' ? 'ملاحظة اعتماد (اختياري):' : 'اكتب ملاحظة التعديل المطلوبة:');
-    if (note === null) return;
-    const { error: reviewError } = await supabase.rpc('review_submission', { p_submission_id: id, p_status: status, p_note: note.trim() || null });
-    if (reviewError) setError('تعذرت المراجعة. تأكد أن الدور مخول وسياسة RLS مفعلة.');
-    else { setNotice(status === 'approved' ? 'تم اعتماد العمل.' : 'أُعيد العمل للتعديل.'); await refresh(); }
+    setReviewNote('');
+    setReviewDialog({ id, status });
+  }
+
+  async function submitReview(event) {
+    event.preventDefault();
+    if (!supabase || !reviewDialog) return;
+    const note = reviewNote.trim();
+    if (reviewDialog.status !== 'approved' && !note) {
+      setError(reviewDialog.status === 'rejected' ? 'اكتب سبب الرفض قبل المتابعة.' : 'اكتب التعديل المطلوب قبل إعادة العمل للمعلم.');
+      return;
+    }
+    setReviewing(true);
+    setError('');
+    const { error: reviewError } = await supabase.rpc('review_submission', {
+      p_submission_id: reviewDialog.id,
+      p_status: reviewDialog.status,
+      p_note: note || null,
+    });
+    setReviewing(false);
+    if (reviewError) {
+      const message = reviewError.message || '';
+      setError(message.includes('review_not_authorized') || message.includes('Not authorized')
+        ? 'ليس لديك صلاحية مراجعة هذا التسليم.'
+        : message.includes('submission_not_reviewable') || message.includes('not available')
+          ? 'حالة هذا التسليم لا تسمح بالمراجعة الآن؛ حدّث القائمة.'
+          : 'تعذرت المراجعة. تحقق من دور الحساب واتصال قاعدة البيانات.');
+      return;
+    }
+    const successMessage = reviewDialog.status === 'approved' ? 'تم اعتماد العمل.' : reviewDialog.status === 'rejected' ? 'تم رفض العمل مع حفظ السبب.' : 'أُعيد العمل للمعلم للتعديل.';
+    setReviewDialog(null);
+    setReviewNote('');
+    setNotice(successMessage);
+    await refresh();
   }
 
   async function createTeacher(values) {
@@ -245,7 +309,19 @@ function App() {
     setCreatingTeacher(true); setError('');
     try {
       const { data, error: functionError } = await supabase.functions.invoke('admin-create-teacher', { body: values });
-      if (functionError || data?.error || !data?.login_id || !data?.temporary_password) {
+      let errorCode = data?.error;
+      if (functionError?.context?.clone) {
+        try { errorCode ||= (await functionError.context.clone().json()).error; } catch { /* response body may already be consumed */ }
+      }
+      if (functionError || errorCode || !data?.login_id || !data?.temporary_password) {
+        if (errorCode === 'login_id_already_in_use') {
+          setError('رقم الدخول مستخدم بالفعل. اختر رقمًا آخر لمعلمك؛ لم يُنشأ حساب بهذا الطلب.');
+          return false;
+        }
+        if (errorCode === 'invalid_login_id') {
+          setError('رقم الدخول يجب أن يتكون من 10 أرقام بالضبط.');
+          return false;
+        }
         setError('تعذر تأكيد إنشاء الحساب. حدّث السجل قبل إعادة المحاولة لتجنب إنشاء حساب مكرر.');
         return false;
       }
@@ -284,7 +360,31 @@ function App() {
     }
   }
 
-  const pageTitle = { overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: 'المهام الأسبوعية', visits: 'الزيارات الفنية', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', profile: 'بياناتي' }[page] || 'الرئيسية';
+  async function setTeacherActive(teacherId, isActive) {
+    if (!supabase || profile?.role !== 'admin' || !profile.is_active) return false;
+    setArchivingTeacherId(teacherId);
+    setError('');
+    try {
+      const { error: statusError } = await supabase.rpc('admin_set_teacher_active', {
+        p_teacher_id: teacherId,
+        p_is_active: isActive,
+      });
+      if (statusError) {
+        setError(isActive ? 'تعذرت استعادة حساب المعلم.' : 'تعذرت أرشفة حساب المعلم.');
+        return false;
+      }
+      setNotice(isActive ? 'تمت استعادة حساب المعلم.' : 'تمت أرشفة الحساب مع الاحتفاظ بالتسليمات والملفات.');
+      await refresh();
+      return true;
+    } catch {
+      setError('تعذر الاتصال بإجراء الأرشفة.');
+      return false;
+    } finally {
+      setArchivingTeacherId('');
+    }
+  }
+
+  const pageTitle = page === 'submissions' && isStaff ? 'مراجعة التسليمات' : ({ overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: 'المهام الأسبوعية', visits: 'الزيارات الفنية', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', profile: 'بياناتي' }[page] || 'الرئيسية');
 
   return (
     <div className="app-shell" dir="rtl">
@@ -317,22 +417,24 @@ function App() {
               <section className="dashboard-columns"><div className="panel"><div className="panel-heading"><div><span className="eyebrow">آخر التحديثات</span><h2>التسليمات الأخيرة</h2></div><button className="icon-button" onClick={() => setPage('submissions')} aria-label="عرض التسليمات"><ArrowLeft size={17} /></button></div>{session ? <SubmissionList items={submissions.slice(0, 4)} onReview={reviewSubmission} isStaff={isStaff} /> : <EmptyState icon={LockKeyhole} title="سجّل دخولك لمتابعة أعمالك" body="ستظهر هنا حالة التسليمات وملاحظات المراجعة الخاصة بحسابك." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}</div><div className="panel announcement-panel"><div className="panel-heading"><div><span className="eyebrow">إشعارات البوابة</span><h2>الإعلانات</h2></div><span className="soft-icon"><Bell size={17} /></span></div>{announcements.length ? announcements.slice(0, 4).map((item) => <article className="announcement-item" key={item.id}><span className="announcement-mark" /><div><h3>{item.title}</h3><p>{item.body}</p><small>{dateLabel(item.starts_at)}</small></div></article>) : <EmptyState icon={Bell} title="لا توجد إعلانات جديدة" body="ستظهر إعلانات الجهة هنا عند نشرها." />}</div></section>
             </>}
             {page === 'services' && <PageSection title="الخدمات" subtitle="اختر الخدمة المناسبة وقدّم عملك بخطوات واضحة."><div className="services-grid all-services">{services.map((item) => <ServiceCard key={item.slug} service={item} onClick={() => session ? setShowSubmission(true) : setShowLogin(true)} />)}</div></PageSection>}
-            {page === 'submissions' && <PageSection title="تسليماتي" subtitle="تتبّع حالة الأعمال والملاحظات المرتبطة بها."><div className="toolbar"><label className="search-field"><Search size={17} /><input placeholder="ابحث في التسليمات" value={search} onChange={(event) => setSearch(event.target.value)} /></label>{session && <button className="button button-primary" onClick={() => setShowSubmission(true)}><FilePlus2 size={17} /> تسليم عمل جديد</button>}</div>{session ? <div className="panel table-panel"><SubmissionTable items={visibleSubmissions} onReview={reviewSubmission} isStaff={isStaff} /></div> : <EmptyState icon={LockKeyhole} title="تحتاج إلى تسجيل الدخول" body="سجّل الدخول بحسابك المؤسسي لعرض التسليمات." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}</PageSection>}
+            {page === 'submissions' && <PageSection title={isStaff ? 'مراجعة التسليمات' : 'تسليماتي'} subtitle={isStaff ? 'استعرض المرفقات واتخذ قرار الاعتماد أو الرفض أو طلب التعديل.' : 'تتبّع حالة الأعمال وملاحظات الإدارة.'}><div className="toolbar"><label className="search-field"><Search size={17} /><input placeholder="ابحث في التسليمات" value={search} onChange={(event) => setSearch(event.target.value)} /></label>{session && profile?.role === 'teacher' && <button className="button button-primary" onClick={() => setShowSubmission(true)}><FilePlus2 size={17} /> تسليم عمل جديد</button>}</div>{session ? <div className="panel table-panel"><ReviewQueue items={visibleSubmissions} filesBySubmission={filesBySubmission} teacherNames={teacherNames} onReview={reviewSubmission} isStaff={isStaff} /></div> : <EmptyState icon={LockKeyhole} title="تحتاج إلى تسجيل الدخول" body="سجّل الدخول بحسابك المؤسسي لعرض التسليمات." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'tasks' && <PageSection title="المهام الأسبوعية" subtitle="المهام المنشورة لك ومواعيدها النهائية.">{session ? tasks.length ? <div className="task-list">{tasks.map((task) => <article className="task-card" key={task.id}><span className="task-icon"><ClipboardList size={19} /></span><div className="task-copy"><h3>{task.title}</h3><p>{task.description || 'راجع تفاصيل المهمة لدى الإدارة.'}</p><small><CalendarDays size={14} /> الموعد النهائي: {dateLabel(task.due_at)}</small></div><button className="button button-secondary" onClick={async () => { const { error: ackError } = await supabase.from('task_acknowledgements').upsert({ task_id: task.id, user_id: session.user.id }, { onConflict: 'task_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع.'); else setNotice('تم تأكيد الاطلاع على المهمة.'); }}>تأكيد الاطلاع</button></article>)}</div> : <EmptyState icon={ClipboardList} title="لا توجد مهام منشورة" body="ستظهر هنا المهام الأسبوعية التي تنشرها الإدارة." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'visits' && <PageSection title="الزيارات الفنية" subtitle="تابع مواعيد الزيارات وإشعاراتها.">{session ? visits.length ? <div className="task-list">{visits.map((visit) => <article className="task-card" key={visit.id}><span className="task-icon"><CalendarDays size={19} /></span><div className="task-copy"><h3>{visit.title}</h3><p>حالة الزيارة: {visit.status || 'مجدولة'}</p><small><CalendarDays size={14} /> {dateLabel(visit.scheduled_at)}</small></div><button className="button button-secondary" onClick={async () => { const { error: ackError } = await supabase.from('visit_acknowledgements').upsert({ visit_id: visit.id, user_id: session.user.id }, { onConflict: 'visit_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع على الزيارة.'); else setNotice('تم تأكيد الاطلاع على الزيارة.'); }}>تأكيد الاطلاع</button></article>)}</div> : <EmptyState icon={CalendarDays} title="لا توجد زيارات مجدولة" body="عند جدولة زيارة فنية ستظهر تفاصيلها هنا." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'admin' && <PageSection title="لوحة الإدارة" subtitle="مؤشرات حية للأعمال والحسابات، مع متابعة واضحة لما يحتاج إلى إجراء.">{profile?.role === 'admin' || profile?.role === 'supervisor' ? <>
               <div className="admin-summary-note"><div><span className="eyebrow">ملخص البوابة</span><strong>الأرقام تُقرأ من قاعدة البيانات مباشرة</strong><p>لا تُعرض بيانات تجريبية؛ ستتغير المؤشرات عند إضافة المعلمين وإرسال الأعمال.</p></div><button className="button button-secondary button-small" onClick={refresh}><RefreshCw size={15} className={refreshing ? 'spin' : ''} /> تحديث</button></div>
               {profile.role === 'admin' && <div className="stats-grid admin-stats"><StatCard icon={Users} label="حسابات المعلمين" value={adminSummary ? adminSummary.teachers : '—'} tone="teal" /><StatCard icon={Clock3} label="بانتظار المراجعة" value={adminSummary ? adminSummary.pending : '—'} tone="amber" /><StatCard icon={CheckCheck} label="أعمال معتمدة" value={adminSummary ? adminSummary.approved : '—'} tone="green" /><StatCard icon={ClipboardList} label="المهام النشطة" value={adminSummary ? adminSummary.tasks : '—'} tone="blue" /></div>}
-              {profile.role === 'admin' && <div className="dashboard-columns admin-columns"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">خطوة البدء</span><h2>حالة تجهيز البوابة</h2></div><span className="soft-icon"><Activity size={17} /></span></div><div className="admin-checklist"><AdminCheck complete={Boolean(adminSummary?.teachers)} title="إضافة حسابات المعلمين" detail={adminSummary ? (adminSummary.teachers ? `${adminSummary.teachers} حساب معلم نشط` : 'لا توجد حسابات معلمين حتى الآن.') : 'جارٍ تحميل عدد الحسابات.'} /><AdminCheck complete={adminSummary ? !adminSummary.pending : false} title="متابعة قائمة المراجعة" detail={adminSummary ? (adminSummary.pending ? `${adminSummary.pending} عمل بانتظار المراجعة` : 'لا توجد أعمال معلّقة للمراجعة.') : 'جارٍ تحميل عدد الأعمال.'} /><AdminCheck complete={Boolean(adminSummary?.tasks)} title="نشر المهام الأسبوعية" detail={adminSummary ? (adminSummary.tasks ? `${adminSummary.tasks} مهمة نشطة` : 'لا توجد مهام نشطة منشورة.') : 'جارٍ تحميل عدد المهام.'} /><AdminCheck complete={Boolean(announcements.length)} title="إبقاء المعلمين على اطلاع" detail={announcements.length ? `${announcements.length} إعلانات منشورة` : 'لا توجد إعلانات منشورة حاليًا.'} /></div><p className="admin-footnote">إنشاء حسابات جديدة يحتاج إلى إجراء خادمي آمن؛ لن ننشئ حسابات أو بيانات وهمية من هذه الصفحة.</p></section><section className="panel"><div className="panel-heading"><div><span className="eyebrow">قائمة العمل</span><h2>الأعمال المرسلة حديثًا</h2></div><button className="text-button" onClick={() => setPage('submissions')}>عرض الكل <ArrowLeft size={15} /></button></div><AdminRecentSubmissions items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} teacherNames={teacherNames} /></section></div>}
-              {profile.role === 'supervisor' && <div className="panel"><div className="panel-heading"><div><span className="eyebrow">إجراءات المراجعة</span><h2>الأعمال المرسلة</h2></div></div><SubmissionTable items={submissions.filter((item) => item.status !== 'draft')} onReview={reviewSubmission} isStaff /></div>}
+              {profile.role === 'admin' && <div className="dashboard-columns admin-columns"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">خطوة البدء</span><h2>حالة تجهيز البوابة</h2></div><span className="soft-icon"><Activity size={17} /></span></div><div className="admin-checklist"><AdminCheck complete={Boolean(adminSummary?.teachers)} title="إضافة حسابات المعلمين" detail={adminSummary ? (adminSummary.teachers ? `${adminSummary.teachers} حساب معلم نشط` : 'لا توجد حسابات معلمين حتى الآن.') : 'جارٍ تحميل عدد الحسابات.'} /><AdminCheck complete={adminSummary ? !adminSummary.pending : false} title="متابعة قائمة المراجعة" detail={adminSummary ? (adminSummary.pending ? `${adminSummary.pending} عمل بانتظار المراجعة` : 'لا توجد أعمال معلّقة للمراجعة.') : 'جارٍ تحميل عدد الأعمال.'} /><AdminCheck complete={Boolean(adminSummary?.tasks)} title="نشر المهام الأسبوعية" detail={adminSummary ? (adminSummary.tasks ? `${adminSummary.tasks} مهمة نشطة` : 'لا توجد مهام نشطة منشورة.') : 'لا توجد مهام نشطة منشورة.'} /><AdminCheck complete={Boolean(announcements.length)} title="إبقاء المعلمين على اطلاع" detail={announcements.length ? `${announcements.length} إعلانات منشورة` : 'لا توجد إعلانات منشورة حاليًا.'} /></div><p className="admin-footnote">إنشاء الحسابات والمراجعة تتم عبر إجراءات موثوقة ومقيدة بالدور، دون بيانات وهمية.</p></section><section className="panel"><div className="panel-heading"><div><span className="eyebrow">قائمة العمل</span><h2>الأعمال المرسلة حديثًا</h2></div><button className="text-button" onClick={() => setPage('submissions')}>عرض الكل <ArrowLeft size={15} /></button></div><AdminRecentSubmissions items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} teacherNames={teacherNames} /></section></div>}
+              {profile.role === 'admin' && <section className="panel admin-review-panel"><div className="panel-heading"><div><span className="eyebrow">إجراء مباشر</span><h2>مراجعة الأعمال المرسلة</h2><p>معاينة الملفات من مساحة خاصة، ثم اعتمادها أو رفضها أو إعادتها للتعديل.</p></div><button className="text-button" onClick={() => setPage('submissions')}>سجل المراجعة الكامل <ArrowLeft size={15} /></button></div><ReviewQueue items={submissions.filter((item) => item.status !== 'draft').slice(0, 50)} filesBySubmission={filesBySubmission} teacherNames={teacherNames} onReview={reviewSubmission} isStaff /></section>}
+              {profile.role === 'supervisor' && <div className="panel"><div className="panel-heading"><div><span className="eyebrow">إجراءات المراجعة</span><h2>الأعمال المرسلة</h2></div></div><ReviewQueue items={submissions.filter((item) => item.status !== 'draft')} filesBySubmission={filesBySubmission} teacherNames={teacherNames} onReview={reviewSubmission} isStaff /></div>}
             </> : <EmptyState icon={ShieldCheck} title="هذه الصفحة للمشرفين والإدارة" body="صلاحية فتح هذه الصفحة يقررها دور حسابك في قاعدة البيانات." />}</PageSection>}
-            {page === 'teachers' && (profile?.role === 'admin' && profile.is_active ? <TeacherAdmin teachers={teachers} loading={refreshing} creating={creatingTeacher} updating={updatingTeacher} credentials={teacherCredentials} onCreate={createTeacher} onUpdate={updateTeacher} onDismissCredentials={() => setTeacherCredentials(null)} /> : <PageSection title="إدارة المعلمين" subtitle="إدارة الحسابات متاحة للمدير النشط فقط."><EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط للوصول إلى سجل المعلمين." /></PageSection>)}
+            {page === 'teachers' && (profile?.role === 'admin' && profile.is_active ? <TeacherAdmin teachers={teachers} loading={refreshing} creating={creatingTeacher} updating={updatingTeacher} archivingId={archivingTeacherId} credentials={teacherCredentials} onCreate={createTeacher} onUpdate={updateTeacher} onSetActive={setTeacherActive} onDismissCredentials={() => setTeacherCredentials(null)} /> : <PageSection title="إدارة المعلمين" subtitle="إدارة الحسابات متاحة للمدير النشط فقط."><EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط للوصول إلى سجل المعلمين." /></PageSection>)}
             {page === 'profile' && <PageSection title="بياناتي" subtitle="بيانات حسابك وصلاحياته.">{session ? <div className="panel profile-panel"><div className="profile-large">{(profile?.full_name || loginId || 'م').slice(0, 1)}</div><div><span className="eyebrow">الحساب الحالي</span><h2>{profile?.full_name || 'الاسم غير مسجل'}</h2><p dir="ltr">رقم الدخول: {loginId || 'غير مسجل'}</p><div className="profile-tags"><span>{roleLabels[profile?.role] || 'غير محدد'}</span>{profile?.subject && <span>{profile.subject}</span>}{profile?.department && <span>{profile.department}</span>}</div></div><button className="button button-secondary" onClick={signOut}><LogOut size={16} /> تسجيل الخروج</button></div> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
           </>}
           <footer className="page-footer"><span>بوابة تسليم أعمال المعلمين</span><span>مساحة مهنية آمنة ومنظمة</span></footer>
         </div>
       </main>
       {showLogin && <Modal title="دخول الموظفين" onClose={() => setShowLogin(false)}><p className="modal-intro">استخدم رقم الدخول وكلمة المرور اللذين زودتك بهما الإدارة.</p><form className="form-stack" onSubmit={signIn}><label>رقم الدخول (10 أرقام)<input name="login_id" type="text" inputMode="numeric" pattern="[0-9]{10}" minLength="10" maxLength="10" autoComplete="username" placeholder="أدخل رقم الدخول" dir="ltr" required /></label><label>كلمة المرور<input name="password" type="password" autoComplete="current-password" required /></label><button className="button button-primary full-width" type="submit" disabled={!supabaseConfigured}>تسجيل الدخول</button></form><div className="modal-footnote"><LockKeyhole size={15} /> التسجيل متاح من الإدارة فقط. لاستعادة كلمة المرور، تواصل مع الإدارة.</div></Modal>}
+      {reviewDialog && <Modal title={reviewDialog.status === 'approved' ? 'اعتماد التسليم' : reviewDialog.status === 'rejected' ? 'رفض التسليم' : 'إعادة التسليم للتعديل'} onClose={() => setReviewDialog(null)}><p className="modal-intro">{reviewDialog.status === 'approved' ? 'يمكنك إضافة ملاحظة اختيارية للمعلم.' : reviewDialog.status === 'rejected' ? 'اكتب سبب الرفض؛ سيظهر للمعلم مع حالة التسليم.' : 'اكتب التعديلات المطلوبة ليتمكن المعلم من إعادة التسليم.'}</p><form className="form-stack review-note-form" onSubmit={submitReview}><label>ملاحظة المراجعة<textarea autoFocus rows="4" maxLength="1000" value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} required={reviewDialog.status !== 'approved'} placeholder={reviewDialog.status === 'approved' ? 'ملاحظة اختيارية' : 'اكتب توضيحًا مختصرًا'} /></label><div className="review-dialog-actions"><button type="button" className="button button-secondary" onClick={() => setReviewDialog(null)}>إلغاء</button><button className="button button-primary" type="submit" disabled={reviewing}>{reviewing ? 'جارٍ الحفظ…' : reviewDialog.status === 'approved' ? 'تأكيد الاعتماد' : reviewDialog.status === 'rejected' ? 'تأكيد الرفض' : 'إرسال طلب التعديل'}</button></div></form></Modal>}
       {showSubmission && <Modal title="تسليم عمل جديد" onClose={() => setShowSubmission(false)}><p className="modal-intro">اختر الخدمة وأرفق ملف العمل. يحفظ الملف في مساحة خاصة.</p><form className="form-stack" onSubmit={createSubmission}><label>عنوان العمل<input name="title" placeholder="مثال: خطة توزيع المنهج للفصل الأول" required maxLength="160" /></label><label>الخدمة<select name="service_id" required defaultValue=""><option value="" disabled>اختر الخدمة</option>{services.map((item) => <option key={item.slug} value={item.slug}>{item.title}</option>)}</select></label><label>نبذة أو ملاحظات<textarea name="description" rows="3" placeholder="أضف توضيحًا مختصرًا عن العمل" /></label><label>ملف العمل<input name="file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png" /></label><button className="button button-primary full-width" type="submit"><FilePlus2 size={17} /> إرسال للمراجعة</button></form><div className="modal-footnote"><LockKeyhole size={15} /> لا يمكن فتح الملف إلا للمستخدمين المخولين وفق سياسات التخزين.</div></Modal>}
     </div>
   );

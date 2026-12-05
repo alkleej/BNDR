@@ -1,0 +1,46 @@
+/* Admin review queue, private attachment preview, and archive actions */
+.status-rejected{background:#f8e8e8;color:#a64e4e}
+.admin-review-panel{margin-top:16px;overflow:hidden}
+.admin-review-panel .panel-heading{padding:18px 18px 12px;align-items:flex-start}
+.admin-review-panel .panel-heading p{margin:5px 0 0;color:#83918d;font-size:10px;line-height:1.7}
+.review-queue{width:100%}
+.review-queue table{min-width:930px}
+.review-queue td{vertical-align:middle}
+.review-note-inline{display:block;max-width:260px;margin-top:5px;color:#9a6f45;font-size:9px;line-height:1.6}
+.review-actions{display:flex;flex-wrap:wrap;gap:5px;min-width:180px}
+.mini-action.reject{display:inline-flex;align-items:center;gap:4px;background:#f9e9e9;color:#a64e4e;white-space:nowrap}
+.mini-action.reject:hover{background:#f1dada}
+.mini-action.review-preview,.mini-action.review-download{display:inline-flex;align-items:center;gap:5px;background:#edf4f2;color:#31736b;white-space:nowrap}
+.mini-action.review-preview:hover,.mini-action.review-download:hover{background:#dfeee8}
+.muted-text{color:#9ba6a2;font-size:9px;white-space:nowrap}
+.review-preview-modal{width:min(100%,860px)}
+.review-preview-modal .modal-header{align-items:flex-start}
+.review-preview-modal .modal-header h2{margin:0}
+.review-preview-modal .modal-header p{margin:5px 0 0;color:#87938f;font-size:10px}
+.preview-file-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:14px 0}
+.preview-file-option{display:flex;align-items:center;gap:9px;min-width:0;padding:10px;border:1px solid #e7eeea;border-radius:10px;background:#fbfcfb;color:#51736c;text-align:right;cursor:pointer}
+.preview-file-option:hover,.preview-file-option.selected{border-color:#9bc8b7;background:#f0f7f3}
+.preview-file-option>span{flex:1;min-width:0}
+.preview-file-option strong,.preview-file-option small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preview-file-option strong{color:#385554;font-size:10px}
+.preview-file-option small{margin-top:4px;color:#8a9892;font-size:8px;direction:ltr;text-align:right}
+.preview-loading{display:flex;align-items:center;justify-content:center;gap:8px;min-height:90px;color:#658078;font-size:10px}
+.preview-error{margin:10px 0}
+.preview-content{margin-top:12px;border-top:1px solid #edf1ee;padding-top:12px}
+.preview-content-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.preview-content-heading strong{overflow:hidden;color:#395351;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
+.preview-image{display:block;max-width:100%;max-height:58vh;margin:0 auto;border:1px solid #e9eeeb;border-radius:8px;object-fit:contain}
+.preview-pdf{display:block;width:100%;height:min(58vh,620px);min-height:340px;border:1px solid #e5ebe7;border-radius:8px;background:#f7f9f7}
+.preview-office-note{display:flex;align-items:center;gap:12px;min-height:120px;padding:18px;border:1px dashed #cfddd5;border-radius:10px;background:#f8fbf9;color:#638177}
+.preview-office-note p{margin:0;font-size:10px;line-height:1.8}
+.signed-url-note{display:block;margin-top:8px;color:#95a09c;font-size:8px}
+.review-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.review-dialog-actions .button{min-width:118px}
+.teacher-row-actions{display:flex;flex-wrap:wrap;gap:5px;min-width:140px}
+.teacher-archive,.teacher-restore{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.teacher-archive{background:#fbefeb;color:#9e5e51}
+.teacher-archive:hover{background:#f6e2dc}
+.teacher-restore{background:#e9f4eb;color:#4d8055}
+.teacher-restore:hover{background:#deefdf}
+.teacher-row-actions button:disabled{opacity:.55;cursor:wait}
+@media(max-width:600px){.admin-review-panel .panel-heading{padding:14px;flex-direction:column}.admin-review-panel .panel-heading .text-button{align-self:flex-start}.review-preview-modal{padding:16px}.preview-file-list{grid-template-columns:1fr}.preview-pdf{height:52vh;min-height:260px}.review-dialog-actions{flex-direction:column-reverse}.review-dialog-actions .button{width:100%}}

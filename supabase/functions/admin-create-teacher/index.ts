@@ -51,18 +51,6 @@ function jsonResponse(body: unknown, status: number, origin: string | null): Res
   });
 }
 
-function randomDigits(length: number): string {
-  let output = "";
-  while (output.length < length) {
-    const bytes = crypto.getRandomValues(new Uint8Array(24));
-    for (const byte of bytes) {
-      if (byte < 250) output += String(byte % 10);
-      if (output.length === length) break;
-    }
-  }
-  return output;
-}
-
 function securePick(characters: string): string {
   const limit = 256 - (256 % characters.length);
   while (true) {
@@ -133,76 +121,75 @@ edgeRuntime.serve(async (request: Request) => {
   const subject = textField(payload.subject, 80);
   const department = textField(payload.department, 100);
   const phoneNumber = textField(payload.phone_number, 24);
+  const loginId = payload.login_id;
   if (fullName.length < 2 || subject.length < 2) {
     return jsonResponse({ error: "name_and_subject_required" }, 400, origin);
+  }
+  if (typeof loginId !== "string" || !/^\d{10}$/.test(loginId)) {
+    return jsonResponse({ error: "invalid_login_id" }, 400, origin);
   }
   if (phoneNumber && !/^\+?[0-9 ()-]{7,24}$/.test(phoneNumber)) {
     return jsonResponse({ error: "invalid_phone_number" }, 400, origin);
   }
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const loginId = randomDigits(10);
-    const emailAlias = `${loginId}@${LOGIN_DOMAIN}`;
-    const { data: existingLogin, error: lookupError } = await serviceClient
-      .from("account_login_ids")
-      .select("user_id")
-      .eq("login_id", loginId)
-      .maybeSingle();
-    if (lookupError) return jsonResponse({ error: "login_id_lookup_failed" }, 500, origin);
-    if (existingLogin) continue;
+  const emailAlias = `${loginId}@${LOGIN_DOMAIN}`;
+  const { data: existingLogin, error: lookupError } = await serviceClient
+    .from("account_login_ids")
+    .select("user_id")
+    .eq("login_id", loginId)
+    .maybeSingle();
+  if (lookupError) return jsonResponse({ error: "login_id_lookup_failed" }, 500, origin);
+  if (existingLogin) return jsonResponse({ error: "login_id_already_in_use" }, 409, origin);
 
-    const temporaryPassword = generateTemporaryPassword();
-    const { data: created, error: createError } = await serviceClient.auth.admin.createUser({
-      email: emailAlias,
-      password: temporaryPassword,
-      email_confirm: true,
-      user_metadata: { full_name: fullName },
-    });
-    if (createError) {
-      if (createError.code === "email_exists") continue;
-      return jsonResponse({ error: "auth_user_creation_failed" }, 500, origin);
-    }
-
-    const userId = created.user.id;
-    const { error: loginInsertError } = await serviceClient
-      .from("account_login_ids")
-      .insert({ user_id: userId, login_id: loginId });
-    if (loginInsertError) {
-      await serviceClient.auth.admin.deleteUser(userId);
-      if (loginInsertError.code === "23505") continue;
-      return jsonResponse({ error: "login_id_save_failed" }, 500, origin);
-    }
-
-    const { error: profileUpdateError } = await serviceClient
-      .from("profiles")
-      .update({ full_name: fullName, subject, department: department || null, phone_number: phoneNumber || null, role: "teacher", is_active: true })
-      .eq("id", userId);
-    if (profileUpdateError) {
-      await serviceClient.auth.admin.deleteUser(userId);
-      return jsonResponse({ error: "teacher_profile_save_failed" }, 500, origin);
-    }
-
-    const { error: auditError } = await serviceClient.from("audit_logs").insert({
-      actor_id: authData.user.id,
-      action: "teacher_created",
-      entity_type: "profile",
-      entity_id: userId,
-      details: { role: "teacher" },
-    });
-    if (auditError) {
-      await serviceClient.auth.admin.deleteUser(userId);
-      return jsonResponse({ error: "audit_log_save_failed" }, 500, origin);
-    }
-
-    return jsonResponse({
-      login_id: loginId,
-      temporary_password: temporaryPassword,
-      full_name: fullName,
-      subject,
-      department,
-      phone_number: phoneNumber || null,
-    }, 201, origin);
+  const temporaryPassword = generateTemporaryPassword();
+  const { data: created, error: createError } = await serviceClient.auth.admin.createUser({
+    email: emailAlias,
+    password: temporaryPassword,
+    email_confirm: true,
+    user_metadata: { full_name: fullName },
+  });
+  if (createError) {
+    if (createError.code === "email_exists") return jsonResponse({ error: "login_id_already_in_use" }, 409, origin);
+    return jsonResponse({ error: "auth_user_creation_failed" }, 500, origin);
   }
 
-  return jsonResponse({ error: "login_id_generation_exhausted" }, 503, origin);
+  const userId = created.user.id;
+  const { error: loginInsertError } = await serviceClient
+    .from("account_login_ids")
+    .insert({ user_id: userId, login_id: loginId });
+  if (loginInsertError) {
+    await serviceClient.auth.admin.deleteUser(userId);
+    if (loginInsertError.code === "23505") return jsonResponse({ error: "login_id_already_in_use" }, 409, origin);
+    return jsonResponse({ error: "login_id_save_failed" }, 500, origin);
+  }
+
+  const { error: profileUpdateError } = await serviceClient
+    .from("profiles")
+    .update({ full_name: fullName, subject, department: department || null, phone_number: phoneNumber || null, role: "teacher", is_active: true })
+    .eq("id", userId);
+  if (profileUpdateError) {
+    await serviceClient.auth.admin.deleteUser(userId);
+    return jsonResponse({ error: "teacher_profile_save_failed" }, 500, origin);
+  }
+
+  const { error: auditError } = await serviceClient.from("audit_logs").insert({
+    actor_id: authData.user.id,
+    action: "teacher_created",
+    entity_type: "profile",
+    entity_id: userId,
+    details: { role: "teacher" },
+  });
+  if (auditError) {
+    await serviceClient.auth.admin.deleteUser(userId);
+    return jsonResponse({ error: "audit_log_save_failed" }, 500, origin);
+  }
+
+  return jsonResponse({
+    login_id: loginId,
+    temporary_password: temporaryPassword,
+    full_name: fullName,
+    subject,
+    department,
+    phone_number: phoneNumber || null,
+  }, 201, origin);
 });
