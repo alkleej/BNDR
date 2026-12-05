@@ -11,6 +11,16 @@ const statusLabels = {
   rejected: 'مرفوض',
 };
 const reviewableStatuses = new Set(['submitted', 'in_review', 'needs_revision', 'rejected']);
+const formFieldLabels = {
+  achievement_submission_type: 'طريقة توثيق الإنجاز', achievement_url: 'رابط شاهد الإنجاز',
+  curriculum_period: 'الفصل أو الفترة الدراسية', academic_year: 'السنة الدراسية',
+  remedial_diagnosis: 'تشخيص جوانب الاحتياج', remedial_plan: 'الخطة العلاجية', remedial_implementation: 'التنفيذ', remedial_impact: 'الأثر والنتائج',
+  assessment_tool_type: 'نوع أداة التقويم', assessment_target_group: 'الفئة المستهدفة', assessment_purpose: 'غرض الاستخدام', assessment_evidence_summary: 'ملخص الشاهد',
+  model_lesson_grade: 'صف الدرس', model_lesson_subject: 'مادة الدرس', model_lesson_topic: 'موضوع الدرس', model_lesson_objectives: 'أهداف التعلم', model_lesson_strategy: 'استراتيجية التدريس', model_lesson_reflection: 'انعكاس أو أثر الدرس',
+  community_meeting_date: 'تاريخ اللقاء', community_meeting_topic: 'موضوع اللقاء', community_meeting_objectives: 'أهداف اللقاء', community_meeting_actions: 'القرارات والإجراءات', community_meeting_impact: 'أثر اللقاء',
+  visit_date: 'تاريخ الزيارة', visited_teacher_name: 'المعلم المُزار', visit_grade: 'صف الزيارة', visit_section: 'الشعبة', visit_period: 'الحصة', visit_lesson_topic: 'موضوع الدرس',
+  observation_areas: 'مجالات الملاحظة', visit_strengths: 'ممارسات متميزة', teacher_benefits: 'أوجه الاستفادة', recommendations: 'التوصيات', description: 'ملاحظات إضافية',
+};
 
 function dateLabel(value) {
   if (!value) return '—';
@@ -60,6 +70,7 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
               {(serviceNames[item.service_id] || taskNames[item.task_id]) && <small className="review-context-line">{serviceNames[item.service_id] || 'عمل عام'}{taskNames[item.task_id] ? ` · التكليف: ${taskNames[item.task_id]}` : ''}</small>}
               {item.revision_of && <small className="review-revision-badge">نسخة معادة بعد طلب التعديل</small>}
               {item.review_note && <small className="review-note-inline">آخر ملاحظة: {item.review_note}</small>}
+              {!isStaff && item.form_data && Object.keys(item.form_data).length > 0 && <details className="teacher-form-data"><summary>تفاصيل النموذج</summary><dl>{Object.entries(item.form_data).filter(([key, value]) => formFieldLabels[key] && value !== '' && value != null).map(([key, value]) => <div key={key}><dt>{formFieldLabels[key]}</dt><dd>{Array.isArray(value) ? value.join('، ') : String(value)}</dd></div>)}</dl></details>}
               {latestRevisionByParent[item.id] && <small className="review-resubmitted-note">أُعيد التسليم بتاريخ {dateLabel(latestRevisionByParent[item.id].submitted_at || latestRevisionByParent[item.id].created_at)}</small>}
               {reviewHistoryBySubmission[item.id]?.length > 0 && <details className="review-history-details"><summary>سجل المراجعة ({reviewHistoryBySubmission[item.id].length})</summary><div className="review-history-list">{reviewHistoryBySubmission[item.id].map((entry) => <span key={entry.id}><strong>{statusLabels[entry.action] || entry.action}</strong><small>{entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}</small>{entry.details?.note && <em>{entry.details.note}</em>}</span>)}</div></details>}
               {!isStaff && item.status === 'needs_revision' && <button type="button" className="mini-action revise review-resubmit-button" onClick={() => onResubmit?.(item)}>إعادة التسليم بعد التعديل</button>}
