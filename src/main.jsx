@@ -70,6 +70,13 @@ function App() {
   const [serviceOptions, setServiceOptions] = useState([]);
   const [taskAssignees, setTaskAssignees] = useState([]);
   const [taskAcknowledgements, setTaskAcknowledgements] = useState([]);
+  const [communityAcknowledgements, setCommunityAcknowledgements] = useState([]);
+  const [learningCommunityMeetings, setLearningCommunityMeetings] = useState([]);
+  const [communityMeetingFiles, setCommunityMeetingFiles] = useState([]);
+  const [communityLogLoadFailed, setCommunityLogLoadFailed] = useState(false);
+  const [communityAcknowledgementLoadFailed, setCommunityAcknowledgementLoadFailed] = useState(false);
+  const [communityFilesUnavailable, setCommunityFilesUnavailable] = useState(false);
+  const [acknowledgingCommunityId, setAcknowledgingCommunityId] = useState('');
   const [reviewLogs, setReviewLogs] = useState([]);
   const [recentActivity, setRecentActivity] = useState([]);
   const [creatingTeacher, setCreatingTeacher] = useState(false);
@@ -138,13 +145,74 @@ function App() {
       supabase.from('announcements').select('id,title,body,starts_at').eq('is_published', true).order('starts_at', { ascending: false }).limit(6),
       taskQuery,
       supabase.from('visits').select('id,title,scheduled_at,status,teacher_id').order('scheduled_at', { ascending: true }).limit(10),
-      supabase.from('services').select('id,title,slug').eq('is_active', true).order('sort_order', { ascending: true }).limit(50),
+      supabase.from('services').select('id,title,slug,is_active').order('sort_order', { ascending: true }).limit(50),
       summaryRequest,
     ]);
     if (subRes.error) setError('تعذر تحميل التسليمات. راجع migration وصلاحيات RLS.');
     setSubmissions(subRes.data || []);
     if (serviceRes.error) setError('تعذر تحميل فئات الأعمال.');
-    setServiceOptions(serviceRes.data || []);
+    setServiceOptions((serviceRes.data || []).filter((service) => service.is_active));
+    setCommunityLogLoadFailed(false);
+    setCommunityAcknowledgementLoadFailed(false);
+    setCommunityFilesUnavailable(false);
+    const communityServiceId = (serviceRes.data || []).find((service) => service.slug === 'learning-communities')?.id;
+    if (role === 'teacher' && !communityServiceId) {
+      setCommunityLogLoadFailed(true);
+      if (!serviceRes.error) setError('خدمة مجتمعات التعلم غير متاحة حاليًا؛ تحقق من إعداد الخدمة ثم حدّث الصفحة.');
+    }
+    const communityRows = [];
+    if (role === 'teacher' && communityServiceId) {
+      const pageSize = 200;
+      for (let offset = 0; ; offset += pageSize) {
+        const { data: pageRows, error: communityLoadError } = await supabase.from('submissions')
+          .select('id,title,status,submitted_at,created_at,service_id,teacher_id,review_note,task_id,revision_of,form_data')
+          .eq('service_id', communityServiceId).neq('status', 'draft')
+          .order('created_at', { ascending: true }).order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (communityLoadError) {
+          setError('تعذر تحميل سجل اجتماعات المجتمع كاملًا. حدّث الصفحة وحاول مرة أخرى.');
+          setCommunityLogLoadFailed(true);
+          communityRows.length = 0;
+          break;
+        }
+        communityRows.push(...(pageRows || []));
+        if (!pageRows || pageRows.length < pageSize) break;
+      }
+    }
+    setLearningCommunityMeetings(communityRows);
+    const communityReportIds = communityRows.map((item) => item.id);
+    const communityAckRows = [];
+    for (let offset = 0; offset < communityReportIds.length; offset += 200) {
+      const { data: ackBatch, error: communityAckError } = await supabase.from('learning_community_acknowledgements')
+        .select('submission_id,user_id,acknowledged_at').in('submission_id', communityReportIds.slice(offset, offset + 200)).eq('user_id', user.id).limit(200);
+      if (communityAckError) {
+        setError('تعذر تحميل حالة الاطلاع على تقارير المجتمع؛ تحقق من migration 012–013.');
+        setCommunityAcknowledgementLoadFailed(true);
+        communityAckRows.length = 0;
+        break;
+      }
+      communityAckRows.push(...(ackBatch || []));
+    }
+    setCommunityAcknowledgements(communityAckRows);
+    const communityFileRows = [];
+    communityFilePages: for (let offset = 0; offset < communityReportIds.length; offset += 200) {
+      const reportBatch = communityReportIds.slice(offset, offset + 200);
+      for (let fileOffset = 0; ; fileOffset += 200) {
+        const { data: fileBatch, error: communityFilesError } = await supabase.from('submission_files')
+          .select('id,submission_id,storage_key,file_name,mime_type,size_bytes,created_at')
+          .in('submission_id', reportBatch).order('created_at', { ascending: false }).order('id', { ascending: false })
+          .range(fileOffset, fileOffset + 199);
+        if (communityFilesError) {
+          setError('تعذر تحميل مرفقات سجل الاجتماعات؛ تحقق من صلاحيات الملفات الخاصة.');
+          setCommunityFilesUnavailable(true);
+          communityFileRows.length = 0;
+          break communityFilePages;
+        }
+        communityFileRows.push(...(fileBatch || []));
+        if (!fileBatch || fileBatch.length < 200) break;
+      }
+    }
+    setCommunityMeetingFiles(communityFileRows);
     const submissionIds = (subRes.data || []).map((item) => item.id);
     if (submissionIds.length) {
       const { data: fileRows, error: filesError } = await supabase.from('submission_files')
@@ -272,7 +340,7 @@ function App() {
           loadProfile(nextSession.user.id).then((loadedProfile) => loadedProfile?.is_active ? loadWorkspace(nextSession.user, loadedProfile.role) : null);
         });
       } else {
-        setProfile(null); setLoginId(''); setSubmissions([]); setSubmissionFiles([]); setTasks([]); setVisits([]); setAnnouncements([]); setAdminSummary(null); setTeacherNames({}); setReviewerNames({}); setTeachers([]); setTaskAssignees([]); setTaskAcknowledgements([]); setReviewLogs([]); setRecentActivity([]); setTeacherCredentials(null);
+        setProfile(null); setLoginId(''); setSubmissions([]); setSubmissionFiles([]); setTasks([]); setVisits([]); setAnnouncements([]); setAdminSummary(null); setTeacherNames({}); setReviewerNames({}); setTeachers([]); setTaskAssignees([]); setTaskAcknowledgements([]); setCommunityAcknowledgements([]); setLearningCommunityMeetings([]); setCommunityMeetingFiles([]); setCommunityLogLoadFailed(false); setCommunityAcknowledgementLoadFailed(false); setCommunityFilesUnavailable(false); setReviewLogs([]); setRecentActivity([]); setTeacherCredentials(null);
       }
     });
     return () => { mounted = false; listener.subscription.unsubscribe(); };
@@ -281,6 +349,14 @@ function App() {
   const isStaff = profile?.role === 'admin';
   const teacherLoginIds = useMemo(() => Object.fromEntries(teachers.map((teacher) => [teacher.id, teacher.login_id || ''])), [teachers]);
   const serviceNames = useMemo(() => Object.fromEntries(serviceOptions.map((service) => [service.id, service.title])), [serviceOptions]);
+  const communityMeetings = useMemo(() => [...learningCommunityMeetings]
+    .sort((left, right) => new Date(right.form_data?.community_meeting_date || right.submitted_at || right.created_at) - new Date(left.form_data?.community_meeting_date || left.submitted_at || left.created_at)), [learningCommunityMeetings]);
+  const communityFilesBySubmission = useMemo(() => communityMeetingFiles.reduce((map, file) => {
+    map[file.submission_id] ||= [];
+    map[file.submission_id].push(file);
+    return map;
+  }, {}), [communityMeetingFiles]);
+  const unacknowledgedCommunityCount = communityAcknowledgementLoadFailed ? 0 : communityMeetings.filter((item) => !communityAcknowledgements.some((ack) => ack.submission_id === item.id)).length;
   const taskNames = useMemo(() => Object.fromEntries(tasks.map((task) => [task.id, task.title])), [tasks]);
   const adminEntityNames = useMemo(() => Object.fromEntries([...submissions.map((row) => [row.id, row.title || 'تسليم']), ...tasks.map((row) => [row.id, row.title || 'تكليف']), ...teachers.map((row) => [row.id, row.full_name || 'معلم'])]), [submissions, tasks, teachers]);
   const visibleSubmissions = useMemo(() => isStaff
@@ -340,6 +416,7 @@ function App() {
 
   function openTeacherService(item) {
     if (item.slug === 'teaching-charter') { setPage('charter'); return; }
+    if (item.slug === 'learning-communities') { setPage('community-log'); return; }
     const service = serviceOptions.find((row) => row.slug === item.slug);
     const prior = service ? latestServiceSubmission[service.id] : null;
     if (item.slug === 'achievement' && prior?.status === 'needs_revision') {
@@ -363,6 +440,28 @@ function App() {
     }
     setNotice('تم تسجيل اطلاعك على النسخة الحالية من الميثاق.');
     await refresh();
+  }
+
+  async function acknowledgeCommunityReport(submissionId) {
+    if (!supabase || !session?.user || profile?.role !== 'teacher' || !profile.is_active) return;
+    setAcknowledgingCommunityId(submissionId);
+    setError('');
+    try {
+      const { data, error: acknowledgementError } = await supabase.from('learning_community_acknowledgements')
+        .insert({ submission_id: submissionId, user_id: session.user.id })
+        .select('submission_id,user_id,acknowledged_at').single();
+      if (acknowledgementError && acknowledgementError.code !== '23505') {
+        setError('تعذر تسجيل الاطلاع على تقرير المجتمع. تحقق من الاتصال والصلاحيات.');
+        return;
+      }
+      if (data) setCommunityAcknowledgements((current) => current.some((item) => item.submission_id === submissionId) ? current : [...current, data]);
+      else await refresh();
+      setNotice('تم تسجيل اطلاعك على تقرير اللقاء وتاريخه.');
+    } catch {
+      setError('تعذر تسجيل الاطلاع على تقرير المجتمع. حدّث الصفحة وحاول مرة أخرى.');
+    } finally {
+      setAcknowledgingCommunityId('');
+    }
   }
 
   function closeSubmission() {
@@ -709,7 +808,7 @@ function App() {
     }
   }
 
-  const pageTitle = page === 'submissions' && isStaff ? 'مراجعة التسليمات' : ({ overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية', visits: 'الزيارات الفنية', charter: 'ميثاق أخلاقيات التعليم', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', profile: 'بياناتي' }[page] || 'الرئيسية');
+  const pageTitle = page === 'submissions' && isStaff ? 'مراجعة التسليمات' : ({ overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية', visits: 'الزيارات الفنية', 'community-log': 'سجل مجتمعات التعلم', charter: 'ميثاق أخلاقيات التعليم', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', profile: 'بياناتي' }[page] || 'الرئيسية');
   const serviceHistory = submissionContext?.serviceId ? submissions.filter((item) => item.service_id === submissionContext.serviceId).sort((left, right) => new Date(right.created_at) - new Date(left.created_at)).slice(0, 4) : [];
   const curriculumPlanCount = submissionContext?.serviceSlug === 'curriculum-plans' ? submissions.filter((item) => item.service_id === submissionContext.serviceId && !item.revision_of && item.status !== 'draft').length : 0;
 
@@ -721,6 +820,7 @@ function App() {
         <div className="side-label">القائمة الرئيسية</div>
         <nav className="side-nav" aria-label="التنقل الرئيسي">
           {navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${page === id ? 'active' : ''}`} onClick={() => { setPage(id); setMobileNav(false); }}><Icon size={18} /><span>{label}</span>{id === 'submissions' && pendingCount > 0 && <em>{pendingCount}</em>}</button>)}
+          {profile?.role === 'teacher' && <button className={`nav-link ${page === 'community-log' ? 'active' : ''}`} onClick={() => { setPage('community-log'); setMobileNav(false); }}><Users size={18} /><span>سجل مجتمعات التعلم</span>{unacknowledgedCommunityCount > 0 && <em>{unacknowledgedCommunityCount}</em>}</button>}
           {isStaff && <button className={`nav-link ${page === 'admin' ? 'active' : ''}`} onClick={() => { setPage('admin'); setMobileNav(false); }}><ShieldCheck size={18} /><span>لوحة الإدارة</span></button>}
           {profile?.role === 'admin' && <button className={`nav-link ${page === 'teachers' ? 'active' : ''}`} onClick={() => { setPage('teachers'); setMobileNav(false); }}><UserPlus size={18} /><span>إدارة المعلمين</span></button>}
         </nav>
@@ -757,6 +857,7 @@ function App() {
             {page === 'admin' && <PageSection title="لوحة الإدارة" subtitle="مؤشرات الأعمال ومواعيدها وسجل أحدث الإجراءات.">{profile?.role === 'admin' && profile.is_active ? <><AdminDashboard summary={adminSummary} activities={recentActivity} actorNames={reviewerNames} entityNames={adminEntityNames} onOpenSubmissions={() => setPage('submissions')} onOpenTasks={() => setPage('tasks')} onRefresh={refresh} refreshing={refreshing} /><section className="panel admin-recent-panel"><div className="panel-heading"><div><span className="eyebrow">الأعمال الحديثة</span><h2>آخر التسليمات</h2></div><button className="text-button" onClick={() => setPage('submissions')}>عرض سجل التسليمات <ArrowLeft size={15} /></button></div><AdminRecentSubmissions items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} teacherNames={teacherNames} /></section></> : <EmptyState icon={ShieldCheck} title="هذه الصفحة للإدارة" body="يلزم حساب إدارة نشط للوصول إلى المؤشرات." />}</PageSection>}
             {page === 'teachers' && (profile?.role === 'admin' && profile.is_active ? <TeacherAdmin teachers={teachers} loading={refreshing} creating={creatingTeacher} updating={updatingTeacher} archivingId={archivingTeacherId} credentials={teacherCredentials} onCreate={createTeacher} onUpdate={updateTeacher} onSetActive={setTeacherActive} onDismissCredentials={() => setTeacherCredentials(null)} /> : <PageSection title="إدارة المعلمين" subtitle="إدارة الحسابات متاحة للمدير النشط فقط."><EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط للوصول إلى سجل المعلمين." /></PageSection>)}
             {page === 'profile' && <PageSection title="بياناتي" subtitle="بيانات حسابك وصلاحياته.">{session ? <div className="panel profile-panel"><div className="profile-large">{(profile?.full_name || loginId || 'م').slice(0, 1)}</div><div><span className="eyebrow">الحساب الحالي</span><h2>{profile?.full_name || 'الاسم غير مسجل'}</h2><p dir="ltr">رقم الدخول: {loginId || 'غير مسجل'}</p><div className="profile-tags"><span>{roleLabels[profile?.role] || 'غير محدد'}</span>{profile?.subject && <span>{profile.subject}</span>}{profile?.department && <span>{profile.department}</span>}</div></div><button className="button button-secondary" onClick={signOut}><LogOut size={16} /> تسجيل الخروج</button></div> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
+            {page === 'community-log' && <PageSection title="سجل اجتماعات مجتمعات التعلم المهنية" subtitle="راجع لقاءاتك وتقاريرها وحالة المراجعة، وسجّل اطلاعك على كل تقرير.">{session && profile?.role === 'teacher' ? <><div className="community-log-toolbar"><p>تظهر هنا تقاريرك المرسلة فقط، مرتبة من الأحدث حسب تاريخ اللقاء، مع تفاصيل الأهداف والقرارات والأثر.</p><button className="button button-primary" onClick={() => { const service = serviceOptions.find((item) => item.slug === 'learning-communities'); if (!service) return setError('خدمة مجتمعات التعلم غير متاحة حاليًا.'); openSubmission({ serviceId: service.id, serviceSlug: service.slug, serviceTitle: service.title }); }}><FilePlus2 size={17} /> تسجيل اجتماع جديد</button></div>{communityLogLoadFailed ? <EmptyState icon={AlertCircle} title="تعذر تحميل سجل الاجتماعات" body="حدث خطأ أثناء جلب السجل؛ استخدم زر التحديث وحاول مرة أخرى." /> : communityMeetings.length ? <div className="panel table-panel"><ReviewQueue items={communityMeetings} filesBySubmission={communityFilesBySubmission} serviceNames={serviceNames} communityAcknowledgements={communityAcknowledgements} acknowledgementLoadError={communityAcknowledgementLoadFailed} fileLoadError={communityFilesUnavailable} onAcknowledge={acknowledgeCommunityReport} acknowledgingId={acknowledgingCommunityId} communityLog isStaff={false} /></div> : <EmptyState icon={Users} title="لا توجد تقارير اجتماعات مرسلة" body="عند إرسال تقرير مجتمع التعلم سيظهر هنا سجل اللقاء ومرفقه وحالة الاطلاع." action="تسجيل اجتماع جديد" onClick={() => { const service = serviceOptions.find((item) => item.slug === 'learning-communities'); if (!service) return setError('خدمة مجتمعات التعلم غير متاحة حاليًا.'); openSubmission({ serviceId: service.id, serviceSlug: service.slug, serviceTitle: service.title }); }} />}</> : session ? <EmptyState icon={ShieldCheck} title="سجل المعلم" body="هذه الصفحة مخصصة لحسابات المعلمين." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'charter' && <PageSection title="ميثاق أخلاقيات مهنة التعليم" subtitle="اقرأ النسخة المنشورة وسجّل اطلاعك عليها.">{!session ? <LoginPrompt onClick={() => setShowLogin(true)} /> : currentCharter ? <div className="charter-layout"><article className="panel charter-content"><div className="panel-heading"><div><span className="eyebrow">{currentCharter.version ? `النسخة ${currentCharter.version}` : 'النسخة الحالية'}</span><h2>{currentCharter.title || 'ميثاق أخلاقيات مهنة التعليم'}</h2></div><FileText size={19} /></div><div className="charter-text">{currentCharter.content}</div></article><aside className="panel charter-ack"><span className={`charter-status ${charterAcknowledgement ? 'acknowledged' : ''}`}>{charterAcknowledgement ? 'تم الاطلاع' : 'بانتظار الاطلاع'}</span>{charterAcknowledgement ? <p>سُجّل اطلاعك على النسخة الحالية بتاريخ {dateLabel(charterAcknowledgement.acknowledged_at)}.</p> : <><p>بعد قراءة محتوى الميثاق، أكد اطلاعك لتسجيل التاريخ على هذه النسخة.</p><button className="button button-primary full-width" onClick={acknowledgeCharter}><Check size={16} /> أؤكد الاطلاع</button></>}</aside></div> : <div className="panel"><EmptyState icon={FileText} title="لم تُنشر نسخة من الميثاق بعد" body="ستظهر النسخة هنا عندما تنشرها الإدارة." /></div>}</PageSection>}
           </>}
           <footer className="page-footer"><span>بوابة تسليم أعمال المعلمين</span><span>مساحة مهنية آمنة ومنظمة</span></footer>

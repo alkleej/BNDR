@@ -27,12 +27,13 @@ function dateLabel(value) {
   return new Intl.DateTimeFormat('ar-SA', { dateStyle: 'medium' }).format(new Date(value));
 }
 
-export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, serviceNames = {}, taskNames = {}, reviewHistoryBySubmission = {}, latestRevisionByParent = {}, isStaff, onReview, onResubmit, compact = false }) {
+export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, serviceNames = {}, taskNames = {}, reviewHistoryBySubmission = {}, latestRevisionByParent = {}, communityAcknowledgements = [], acknowledgementLoadError = false, fileLoadError = false, onAcknowledge, acknowledgingId = '', communityLog = false, isStaff, onReview, onResubmit, compact = false }) {
   const [previewSubmission, setPreviewSubmission] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [signedUrl, setSignedUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const acknowledgementBySubmission = Object.fromEntries(communityAcknowledgements.map((entry) => [entry.submission_id, entry]));
 
   async function openFile(file) {
     setSelectedFile(file);
@@ -61,12 +62,13 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
 
   return <>
     <div className={`responsive-table review-queue ${compact ? 'review-queue-compact' : ''}`}>
-      <table><thead><tr><th>العمل</th>{isStaff && <th>المعلم</th>}<th>الحالة</th><th>تاريخ الإرسال</th><th>المرفقات</th>{isStaff && <th>إجراءات</th>}</tr></thead>
+      <table><thead><tr><th>العمل</th>{isStaff && <th>المعلم</th>}<th>الحالة</th><th>تاريخ الإرسال</th><th>المرفقات</th>{onAcknowledge && !isStaff && <th>الاطلاع</th>}{isStaff && <th>إجراءات</th>}</tr></thead>
         <tbody>{items.map((item) => {
           const files = filesBySubmission[item.id] || [];
           return <tr key={item.id}>
             <td>
               <strong>{item.title || 'عمل بدون عنوان'}</strong>
+              {communityLog && <small className="review-context-line">{item.form_data?.community_meeting_date ? `تاريخ اللقاء: ${dateLabel(item.form_data.community_meeting_date)}` : ''}{item.form_data?.community_meeting_topic ? ` · ${item.form_data.community_meeting_topic}` : ''}</small>}
               {(serviceNames[item.service_id] || taskNames[item.task_id]) && <small className="review-context-line">{serviceNames[item.service_id] || 'عمل عام'}{taskNames[item.task_id] ? ` · التكليف: ${taskNames[item.task_id]}` : ''}</small>}
               {item.revision_of && <small className="review-revision-badge">نسخة معادة بعد طلب التعديل</small>}
               {item.review_note && <small className="review-note-inline">آخر ملاحظة: {item.review_note}</small>}
@@ -78,7 +80,8 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
             {isStaff && <td>{teacherNames[item.teacher_id] || '—'}</td>}
             <td><span className={`status-badge status-${item.status || 'draft'}`}><span />{statusLabels[item.status] || statusLabels.draft}</span></td>
             <td>{dateLabel(item.submitted_at || item.created_at)}</td>
-            <td>{files.length ? <button type="button" className="mini-action review-preview" onClick={() => { setPreviewSubmission(item); setSelectedFile(null); setSignedUrl(''); setPreviewError(''); }}><Eye size={14} /> معاينة ({files.length})</button> : <span className="muted-text">لا يوجد ملف</span>}</td>
+            <td>{fileLoadError ? <span className="muted-text">تعذر تحميل الملفات</span> : files.length ? <button type="button" className="mini-action review-preview" onClick={() => { setPreviewSubmission(item); setSelectedFile(null); setSignedUrl(''); setPreviewError(''); }}><Eye size={14} /> معاينة ({files.length})</button> : <span className="muted-text">لا يوجد ملف</span>}</td>
+            {onAcknowledge && !isStaff && <td>{acknowledgementLoadError ? <span className="muted-text">تعذر تحميل الحالة</span> : (() => { const acknowledgement = acknowledgementBySubmission[item.id]; return acknowledgement ? <span className="community-ack-state"><Check size={13} /> تم الاطلاع<small>{dateLabel(acknowledgement.acknowledged_at)}</small></span> : <button type="button" className="mini-action review-preview" disabled={acknowledgingId === item.id} onClick={() => onAcknowledge(item.id)}>{acknowledgingId === item.id ? 'جارٍ الحفظ…' : 'تأكيد الاطلاع'}</button>; })()}</td>}
             {isStaff && <td><div className="review-actions">{reviewableStatuses.has(item.status) ? <>
               <button type="button" className="mini-action approve" onClick={() => onReview(item.id, 'approved')}><Check size={13} /> اعتماد</button>
               <button type="button" className="mini-action revise" onClick={() => onReview(item.id, 'needs_revision')}>طلب تعديل</button>
