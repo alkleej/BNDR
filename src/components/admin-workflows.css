@@ -3,8 +3,12 @@
 .admin-review-panel{margin-top:16px;overflow:hidden}
 .admin-review-panel .panel-heading{padding:18px 18px 12px;align-items:flex-start}
 .admin-review-panel .panel-heading p{margin:5px 0 0;color:#83918d;font-size:10px;line-height:1.7}
+.admin-recent-panel{margin-top:16px;overflow:hidden}
+.admin-recent-panel .panel-heading{align-items:flex-start}
+.admin-recent-panel .panel-heading p{margin:5px 0 0;color:#83918d;font-size:10px;line-height:1.7}
 .review-queue{width:100%}
 .review-queue table{min-width:930px}
+.review-queue-compact table{min-width:880px}
 .review-queue td{vertical-align:middle}
 .review-note-inline{display:block;max-width:260px;margin-top:5px;color:#9a6f45;font-size:9px;line-height:1.6}
 .review-actions{display:flex;flex-wrap:wrap;gap:5px;min-width:180px}
