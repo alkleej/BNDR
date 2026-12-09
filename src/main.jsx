@@ -421,11 +421,15 @@ function App() {
     if (!current || new Date(item.created_at).getTime() > new Date(current.created_at).getTime()) latest[item.revision_of] = item;
     return latest;
   }, {}), [submissions]);
-  const reviewHistoryBySubmission = useMemo(() => reviewLogs.reduce((grouped, entry) => {
-    grouped[entry.entity_id] ||= [];
-    grouped[entry.entity_id].push({ ...entry, actor_name: reviewerNames[entry.actor_id] || 'الإدارة' });
+  const reviewHistoryBySubmission = useMemo(() => {
+    const grouped = reviewLogs.reduce((map, entry) => {
+      map[entry.entity_id] ||= [];
+      map[entry.entity_id].push({ ...entry, actor_name: reviewerNames[entry.actor_id] || 'الإدارة' });
+      return map;
+    }, {});
+    Object.values(grouped).forEach((entries) => entries.sort((left, right) => new Date(left.created_at) - new Date(right.created_at)));
     return grouped;
-  }, {}), [reviewLogs, reviewerNames]);
+  }, [reviewLogs, reviewerNames]);
   const versionGroups = useMemo(() => {
     const byId = Object.fromEntries(submissions.map((item) => [item.id, item]));
     const groups = {};
