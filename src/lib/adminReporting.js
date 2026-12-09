@@ -5,7 +5,8 @@ export function filterSubmissions(items, filters, lookups = {}) {
   const to = filters.to ? new Date(`${filters.to}T23:59:59.999`) : null;
 
   return items.filter((item) => {
-    if (filters.status !== 'all' && item.status !== filters.status) return false;
+    if (filters.status === 'pending' && !['submitted', 'in_review'].includes(item.status)) return false;
+    if (filters.status !== 'all' && filters.status !== 'pending' && item.status !== filters.status) return false;
     if (filters.serviceId !== 'all' && item.service_id !== filters.serviceId) return false;
     if (filters.teacherId !== 'all' && item.teacher_id !== filters.teacherId) return false;
     const timestamp = item.submitted_at || item.created_at;

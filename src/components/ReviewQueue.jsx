@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertCircle, Check, Download, Eye, FileText, LoaderCircle, X } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 
@@ -27,13 +27,18 @@ function dateLabel(value) {
   return new Intl.DateTimeFormat('ar-SA', { dateStyle: 'medium' }).format(new Date(value));
 }
 
-export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, serviceNames = {}, taskNames = {}, reviewHistoryBySubmission = {}, latestRevisionByParent = {}, communityAcknowledgements = [], acknowledgementLoadError = false, fileLoadError = false, onAcknowledge, acknowledgingId = '', communityLog = false, isStaff, onReview, onResubmit, compact = false }) {
+export default function ReviewQueue({ items, filesBySubmission, teacherNames = {}, teacherProfiles = {}, serviceNames = {}, taskNames = {}, tasks = [], versionGroups = {}, reviewHistoryBySubmission = {}, latestRevisionByParent = {}, communityAcknowledgements = [], acknowledgementLoadError = false, fileLoadError = false, onAcknowledge, acknowledgingId = '', communityLog = false, isStaff, onReview, onResubmit, compact = false }) {
+  const [sortMode, setSortMode] = useState('submitted_desc');
   const [previewSubmission, setPreviewSubmission] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [signedUrl, setSignedUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const acknowledgementBySubmission = Object.fromEntries(communityAcknowledgements.map((entry) => [entry.submission_id, entry]));
+  const sortedItems = useMemo(() => [...items].sort((left, right) => {
+    if (sortMode === 'due_asc') return new Date(tasks.find((task) => task.id === left.task_id)?.due_at || '9999-12-31') - new Date(tasks.find((task) => task.id === right.task_id)?.due_at || '9999-12-31');
+    return new Date(right.submitted_at || right.created_at) - new Date(left.submitted_at || left.created_at);
+  }), [items, sortMode, tasks]);
 
   async function openFile(file) {
     setSelectedFile(file);
@@ -61,9 +66,10 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
   }
 
   return <>
+    {isStaff && <div className="review-sort-toolbar"><span>{items.length} تسليم في القائمة</span><label>الترتيب<select value={sortMode} onChange={(event) => setSortMode(event.target.value)}><option value="submitted_desc">الأحدث تسليمًا</option><option value="due_asc">الأقرب موعدًا</option></select></label></div>}
     <div className={`responsive-table review-queue ${compact ? 'review-queue-compact' : ''}`}>
       <table><thead><tr><th>العمل</th>{isStaff && <th>المعلم</th>}<th>الحالة</th><th>تاريخ الإرسال</th><th>المرفقات</th>{onAcknowledge && !isStaff && <th>الاطلاع</th>}{isStaff && <th>إجراءات</th>}</tr></thead>
-        <tbody>{items.map((item) => {
+        <tbody>{sortedItems.map((item) => {
           const files = filesBySubmission[item.id] || [];
           return <tr key={item.id}>
             <td>
@@ -72,12 +78,13 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
               {(serviceNames[item.service_id] || taskNames[item.task_id]) && <small className="review-context-line">{serviceNames[item.service_id] || 'عمل عام'}{taskNames[item.task_id] ? ` · التكليف: ${taskNames[item.task_id]}` : ''}</small>}
               {item.revision_of && <small className="review-revision-badge">نسخة معادة بعد طلب التعديل</small>}
               {item.review_note && <small className="review-note-inline">آخر ملاحظة: {item.review_note}</small>}
-              {!isStaff && item.form_data && Object.keys(item.form_data).length > 0 && <details className="teacher-form-data"><summary>تفاصيل النموذج</summary><dl>{Object.entries(item.form_data).filter(([key, value]) => formFieldLabels[key] && value !== '' && value != null).map(([key, value]) => <div key={key}><dt>{formFieldLabels[key]}</dt><dd>{Array.isArray(value) ? value.join('، ') : String(value)}</dd></div>)}</dl></details>}
+              {isStaff && item.form_data && Object.keys(item.form_data).length > 0 && <details className="teacher-form-data"><summary>تفاصيل النموذج للمراجع</summary><dl>{Object.entries(item.form_data).filter(([, value]) => value !== '' && value != null).map(([key, value]) => <div key={key}><dt>{formFieldLabels[key] || key.replaceAll('_', ' ')}</dt><dd>{Array.isArray(value) ? value.join('، ') : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details>}
               {latestRevisionByParent[item.id] && <small className="review-resubmitted-note">أُعيد التسليم بتاريخ {dateLabel(latestRevisionByParent[item.id].submitted_at || latestRevisionByParent[item.id].created_at)}</small>}
-              {reviewHistoryBySubmission[item.id]?.length > 0 && <details className="review-history-details"><summary>سجل المراجعة ({reviewHistoryBySubmission[item.id].length})</summary><div className="review-history-list">{reviewHistoryBySubmission[item.id].map((entry) => <span key={entry.id}><strong>{statusLabels[entry.action] || entry.action}</strong><small>{entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}</small>{entry.details?.note && <em>{entry.details.note}</em>}</span>)}</div></details>}
+              {versionGroups[item.id]?.length > 0 && <details className="review-history-details"><summary>تسلسل النسخ والقرارات ({versionGroups[item.id].length})</summary><div className="review-history-list">{versionGroups[item.id].map((version) => <span key={`v:${version.id}`}><strong>نسخة: {statusLabels[version.status] || version.status}</strong><small>{dateLabel(version.submitted_at || version.created_at)} · {version.id === item.id ? 'هذا التسليم' : version.revision_of ? 'نسخة لاحقة' : 'الأصل'}</small>{version.review_note && <em>ملاحظة: {version.review_note}</em>}{(reviewHistoryBySubmission[version.id] || []).map((entry) => <small key={entry.id}>{statusLabels[entry.action] || entry.action} · {entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}{entry.details?.note ? ` — ${entry.details.note}` : ''}</small>)}</span>)}</div></details>}
+              {!versionGroups[item.id]?.length && reviewHistoryBySubmission[item.id]?.length > 0 && <details className="review-history-details"><summary>سجل المراجعة ({reviewHistoryBySubmission[item.id].length})</summary><div className="review-history-list">{reviewHistoryBySubmission[item.id].map((entry) => <span key={entry.id}><strong>{statusLabels[entry.action] || entry.action}</strong><small>{entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}</small>{entry.details?.note && <em>{entry.details.note}</em>}</span>)}</div></details>}
               {!isStaff && item.status === 'needs_revision' && <button type="button" className="mini-action revise review-resubmit-button" onClick={() => onResubmit?.(item)}>إعادة التسليم بعد التعديل</button>}
             </td>
-            {isStaff && <td>{teacherNames[item.teacher_id] || '—'}</td>}
+            {isStaff && <td>{teacherNames[item.teacher_id] || '—'}{teacherProfiles[item.teacher_id] && <small className="review-context-line">{[teacherProfiles[item.teacher_id].subject, teacherProfiles[item.teacher_id].department].filter(Boolean).join(' · ')}</small>}{tasks.find((task) => task.id === item.task_id)?.due_at && <small className="review-context-line">الموعد: {dateLabel(tasks.find((task) => task.id === item.task_id).due_at)}</small>}</td>}
             <td><span className={`status-badge status-${item.status || 'draft'}`}><span />{statusLabels[item.status] || statusLabels.draft}</span></td>
             <td>{dateLabel(item.submitted_at || item.created_at)}</td>
             <td>{fileLoadError ? <span className="muted-text">تعذر تحميل الملفات</span> : files.length ? <button type="button" className="mini-action review-preview" onClick={() => { setPreviewSubmission(item); setSelectedFile(null); setSignedUrl(''); setPreviewError(''); }}><Eye size={14} /> معاينة ({files.length})</button> : <span className="muted-text">لا يوجد ملف</span>}</td>

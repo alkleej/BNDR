@@ -12,15 +12,23 @@ function formatDate(value, withTime = false) {
 
 export default function AdminTasks({
   tasks = [], teachers = [], services = [], assignees = [], acknowledgements = [], submissions = [],
-  busy = false, onCreateTask, onSetActive,
+  busy = false, onCreateTask, onSetActive, initialFilter = 'active',
 }) {
   const [audience, setAudience] = useState('all');
   const [selectedTeachers, setSelectedTeachers] = useState([]);
   const [saving, setSaving] = useState(false);
-  const [listFilter, setListFilter] = useState('active');
+  const [listFilter, setListFilter] = useState(initialFilter);
 
-  const visibleTasks = useMemo(() => tasks.filter((task) => listFilter === 'all'
-    || (listFilter === 'active' ? task.is_active : !task.is_active)), [tasks, listFilter]);
+  const visibleTasks = useMemo(() => tasks.filter((task) => {
+    if (listFilter === 'all') return true;
+    if (listFilter === 'inactive') return !task.is_active;
+    if (listFilter === 'overdue') {
+      if (!task.is_active || !task.due_at || new Date(task.due_at) >= new Date()) return false;
+      const assigned = task.is_all_teachers ? teachers.filter((teacher) => !task.assigned_subject || teacher.subject === task.assigned_subject).map((teacher) => teacher.id) : assignees.filter((row) => row.task_id === task.id).map((row) => row.user_id);
+      return assigned.some((id) => !submissions.some((item) => item.task_id === task.id && item.teacher_id === id && item.status !== 'draft' && new Date(item.submitted_at || item.created_at) <= new Date(task.due_at)));
+    }
+    return task.is_active;
+  }), [tasks, listFilter, teachers, assignees, submissions]);
 
   function toggleTeacher(id) {
     setSelectedTeachers((current) => current.includes(id)
@@ -89,17 +97,19 @@ export default function AdminTasks({
     <section className="panel admin-task-list-panel">
       <div className="panel-heading admin-task-list-heading">
         <div><span className="eyebrow">المتابعة</span><h2>التكليفات ومواعيدها</h2></div>
-        <select aria-label="تصفية التكليفات" value={listFilter} onChange={(event) => setListFilter(event.target.value)}><option value="active">النشطة</option><option value="inactive">المتوقفة</option><option value="all">الكل</option></select>
+        <select aria-label="تصفية التكليفات" value={listFilter} onChange={(event) => setListFilter(event.target.value)}><option value="active">النشطة</option><option value="overdue">تتطلب متابعة متأخرة</option><option value="inactive">المتوقفة</option><option value="all">الكل</option></select>
       </div>
       {!visibleTasks.length ? <div className="admin-task-empty"><ClipboardList size={22} /><strong>{listFilter === 'inactive' ? 'لا توجد تكليفات متوقفة' : 'لا توجد تكليفات بعد'}</strong><span>أنشئ تكليفًا لتحديد المطلوب والموعد ومتابعة التسليم.</span></div> : <div className="admin-task-cards">
         {visibleTasks.map((task) => {
           const assignedRows = assignees.filter((row) => row.task_id === task.id);
           const assignedIds = task.is_all_teachers
             ? teachers.filter((teacher) => !task.assigned_subject || teacher.subject === task.assigned_subject).map((teacher) => teacher.id)
-            : assignedRows.map((row) => row.user_id);
+            : assignedRows.map((row) => row.user_id).filter((id) => teachers.some((teacher) => teacher.id === id));
           const submittedIds = new Set(submissions.filter((item) => item.task_id === task.id && item.status !== 'draft').map((item) => item.teacher_id));
+          const submittedByDueIds = new Set(submissions.filter((item) => item.task_id === task.id && item.status !== 'draft' && task.due_at && new Date(item.submitted_at || item.created_at) <= new Date(task.due_at)).map((item) => item.teacher_id));
           const acknowledgedIds = new Set(acknowledgements.filter((item) => item.task_id === task.id).map((item) => item.user_id));
-          const outstanding = Math.max(0, assignedIds.filter((id) => !submittedIds.has(id)).length);
+          const outstanding = Math.max(0, assignedIds.filter((id) => !submittedByDueIds.has(id)).length);
+          const lateSubmitted = assignedIds.filter((id) => submittedIds.has(id) && !submittedByDueIds.has(id)).length;
           const isOverdue = Boolean(task.is_active && task.due_at && new Date(task.due_at).getTime() < Date.now() && outstanding > 0);
           const service = services.find((item) => item.id === task.service_id);
           return <article className={`admin-task-card ${isOverdue ? 'overdue' : ''}`} key={task.id}>
@@ -109,7 +119,7 @@ export default function AdminTasks({
                 <div className="admin-task-title-line"><h3>{task.title}</h3><span className={`admin-task-state ${task.is_active ? 'active' : 'inactive'}`}>{task.is_active ? 'نشط' : 'متوقف'}</span></div>
                 <p>{task.description || 'لا يوجد وصف إضافي.'}</p>
                 <div className="admin-task-meta"><span>{service?.title || 'تكليف عام'}</span><span className={isOverdue ? 'late' : ''}><CalendarClock size={14} /> {formatDate(task.due_at, true)}</span><span><Users size={14} /> {task.is_all_teachers ? (task.assigned_subject ? `معلمو ${task.assigned_subject}` : 'جميع المعلمين') : `${assignedIds.length} معلم محدد`}</span></div>
-                <div className="admin-task-progress"><span><Check size={14} /> سلّم {assignedIds.filter((id) => submittedIds.has(id)).length} من {assignedIds.length}</span><span>تأكيد اطلاع {acknowledgedIds.size}</span><strong className={isOverdue ? 'late' : ''}>{isOverdue ? `${outstanding} متأخر` : `${outstanding} لم يسلّم بعد`}</strong></div>
+                <div className="admin-task-progress"><span><Check size={14} /> سلّم في الموعد {submittedByDueIds.size} من {assignedIds.length}</span><span>تسليم متأخر {lateSubmitted}</span><span>تأكيد اطلاع {acknowledgedIds.size}</span><strong className={isOverdue ? 'late' : ''}>{isOverdue ? `${outstanding} لم يسلّم في الموعد (متأخر)` : `${Math.max(0, assignedIds.length - submittedIds.size)} لم يسلّم بعد`}</strong></div>
                 {!task.is_all_teachers && assignedIds.length > 0 && <details className="admin-assignee-details"><summary>عرض المعلمين المكلّفين</summary><div>{assignedIds.map((id) => {
                   const teacher = teachers.find((item) => item.id === id);
                   return <span key={id} className={submittedIds.has(id) ? 'submitted' : ''}>{teacher?.full_name || 'معلم'} · {submittedIds.has(id) ? 'سلّم' : 'لم يسلّم'}</span>;

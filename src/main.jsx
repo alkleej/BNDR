@@ -9,6 +9,9 @@ import {
 import { getSupabaseConfigError, supabase, supabaseConfigured } from './lib/supabaseClient';
 import TeacherAdmin from './components/TeacherAdmin';
 import ReviewQueue from './components/ReviewQueue';
+import AdminAuditLog from './components/AdminAuditLog';
+import AdminReports from './components/AdminReports';
+import TeacherFollowUp from './components/TeacherFollowUp';
 import AdminDashboard from './components/AdminDashboard';
 import AdminTasks from './components/AdminTasks';
 import TeacherServiceFields from './components/TeacherServiceFields';
@@ -49,6 +52,16 @@ function authAliasForLoginId(loginId) {
 function dateLabel(value) {
   if (!value) return '—';
   return new Intl.DateTimeFormat('ar-SA', { dateStyle: 'medium' }).format(new Date(value));
+}
+
+async function loadAllPages(queryForPage, pageSize = 200) {
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await queryForPage(offset, pageSize);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) return { data: rows, error: null };
+  }
 }
 
 function App() {
@@ -93,6 +106,8 @@ function App() {
   const [submissionFilesUnavailable, setSubmissionFilesUnavailable] = useState(false);
   const [taskBusy, setTaskBusy] = useState(false);
   const [reportExporting, setReportExporting] = useState(false);
+  const [submissionSort, setSubmissionSort] = useState('submitted_desc');
+  const [adminTaskFilter, setAdminTaskFilter] = useState('active');
   const [submissionFilters, setSubmissionFilters] = useState({ search: '', status: 'all', serviceId: 'all', teacherId: 'all', from: '', to: '' });
   const [showLogin, setShowLogin] = useState(false);
   function setPage(nextPage) {
@@ -140,17 +155,21 @@ function App() {
       supabase.from('submissions').select('id', { count: 'exact', head: true }),
       supabase.rpc('admin_overdue_assignment_count'),
     ]) : Promise.resolve(null);
-    const taskQuery = supabase.from('tasks').select('id,title,description,due_at,created_at,service_id,is_active,is_all_teachers,assigned_subject').order('created_at', { ascending: false }).limit(500);
-    if (isAdmin) taskQuery.limit(500);
+    const taskRequest = isAdmin
+      ? loadAllPages((offset, size) => supabase.from('tasks').select('id,title,description,due_at,created_at,service_id,is_active,is_all_teachers,assigned_subject').order('created_at', { ascending: false }).range(offset, offset + size - 1))
+      : supabase.from('tasks').select('id,title,description,due_at,created_at,service_id,is_active,is_all_teachers,assigned_subject').order('created_at', { ascending: false }).limit(500);
+    const submissionRequest = isAdmin
+      ? loadAllPages((offset, size) => supabase.from('submissions').select('id,title,status,submitted_at,created_at,service_id,teacher_id,review_note,task_id,revision_of,form_data').order('created_at', { ascending: false }).range(offset, offset + size - 1))
+      : supabase.from('submissions').select('id,title,status,submitted_at,created_at,service_id,teacher_id,review_note,task_id,revision_of,form_data').order('created_at', { ascending: false }).limit(1000);
     const [subRes, annRes, taskRes, visitRes, serviceRes, summaryResults] = await Promise.all([
-      supabase.from('submissions').select('id,title,status,submitted_at,created_at,service_id,teacher_id,review_note,task_id,revision_of,form_data').order('created_at', { ascending: false }).limit(1000),
+      submissionRequest,
       supabase.from('announcements').select('id,title,body,starts_at').eq('is_published', true).order('starts_at', { ascending: false }).limit(6),
-      taskQuery,
+      taskRequest,
       supabase.from('visits').select('id,title,scheduled_at,status,teacher_id').order('scheduled_at', { ascending: true }).limit(10),
       supabase.from('services').select('id,title,slug,is_active').order('sort_order', { ascending: true }).limit(50),
       summaryRequest,
     ]);
-    if (subRes.error) setError('تعذر تحميل التسليمات. راجع migration وصلاحيات RLS.');
+    if (subRes.error) setError('تعذر تحميل التسليمات كاملة. راجع migration وصلاحيات RLS ثم حدّث الصفحة.');
     setSubmissions(subRes.data || []);
     if (serviceRes.error) setError('تعذر تحميل فئات الأعمال.');
     setServiceOptions((serviceRes.data || []).filter((service) => service.is_active));
@@ -217,26 +236,41 @@ function App() {
     setCommunityMeetingFiles(communityFileRows);
     const submissionIds = (subRes.data || []).map((item) => item.id);
     if (submissionIds.length) {
-      const { data: fileRows, error: filesError } = await supabase.from('submission_files')
-        .select('id,submission_id,storage_key,file_name,mime_type,size_bytes,created_at')
-        .in('submission_id', submissionIds).order('created_at', { ascending: false }).limit(500);
-      if (filesError) setError('تعذر تحميل مرفقات التسليمات. تحقق من صلاحيات المراجعة وسياسة الملفات.');
+      const fileRows = [];
+      let filesError = null;
+      for (let idOffset = 0; idOffset < submissionIds.length; idOffset += 100) {
+        const ids = submissionIds.slice(idOffset, idOffset + 100);
+        const result = await loadAllPages((offset, size) => supabase.from('submission_files')
+          .select('id,submission_id,storage_key,file_name,mime_type,size_bytes,created_at')
+          .in('submission_id', ids).order('created_at', { ascending: false }).range(offset, offset + size - 1));
+        if (result.error) { filesError = result.error; break; }
+        fileRows.push(...(result.data || []));
+      }
+      if (filesError) setError('تعذر تحميل مرفقات التسليمات كاملة. تحقق من صلاحيات المراجعة وسياسة الملفات.');
       setSubmissionFilesUnavailable(Boolean(filesError));
-      setSubmissionFiles(fileRows || []);
+      setSubmissionFiles(filesError ? [] : fileRows);
     } else { setSubmissionFilesUnavailable(false); setSubmissionFiles([]); }
     setAnnouncements(annRes.data || []);
     setTasks(taskRes.data || []);
-    if (taskRes.error) setError('تعذر تحميل التكليفات؛ تحقق من تطبيق migration 009 وسياسات RLS.');
+    if (taskRes.error) setError('تعذر تحميل التكليفات كاملة؛ تحقق من تطبيق migration 009 وسياسات RLS.');
     const taskIds = (taskRes.data || []).map((item) => item.id);
     if (taskIds.length) {
-      const [assigneeRes, acknowledgementRes] = await Promise.all([
-        supabase.from('task_assignees').select('task_id,user_id,assigned_at').in('task_id', taskIds).limit(3000),
-        supabase.from('task_acknowledgements').select('task_id,user_id,acknowledged_at').in('task_id', taskIds).limit(3000),
-      ]);
-      if (assigneeRes.error) setError('تعذر تحميل قائمة المعلمين المكلّفين.');
-      if (acknowledgementRes.error) setError('تعذر تحميل تأكيدات الاطلاع على التكليفات.');
-      setTaskAssignees(assigneeRes.data || []);
-      setTaskAcknowledgements(acknowledgementRes.data || []);
+      const assigneeRows = [];
+      const acknowledgementRows = [];
+      let taskLinksError = null;
+      for (let offset = 0; offset < taskIds.length; offset += 100) {
+        const ids = taskIds.slice(offset, offset + 100);
+        const [assignees, acknowledgements] = await Promise.all([
+          loadAllPages((start, size) => supabase.from('task_assignees').select('task_id,user_id,assigned_at').in('task_id', ids).range(start, start + size - 1)),
+          loadAllPages((start, size) => supabase.from('task_acknowledgements').select('task_id,user_id,acknowledged_at').in('task_id', ids).range(start, start + size - 1)),
+        ]);
+        if (assignees.error || acknowledgements.error) { taskLinksError = assignees.error || acknowledgements.error; break; }
+        assigneeRows.push(...(assignees.data || []));
+        acknowledgementRows.push(...(acknowledgements.data || []));
+      }
+      if (taskLinksError) setError('تعذر تحميل جميع المعلمين المكلّفين أو تأكيدات الاطلاع.');
+      setTaskAssignees(taskLinksError ? [] : assigneeRows);
+      setTaskAcknowledgements(taskLinksError ? [] : acknowledgementRows);
     } else {
       setTaskAssignees([]);
       setTaskAcknowledgements([]);
@@ -269,15 +303,21 @@ function App() {
           overdue: Number(overdue.data) || 0,
         });
       }
-      const { data: profileRows, error: profilesError } = await supabase.from('profiles')
+      const { data: profileRows, error: profilesError } = await loadAllPages((offset, size) => supabase.from('profiles')
         .select('id,full_name,subject,department,phone_number,is_active,created_at,role')
-        .eq('role', 'teacher').order('created_at', { ascending: false }).limit(1000);
+        .eq('role', 'teacher').order('created_at', { ascending: false }).range(offset, offset + size - 1));
       if (profilesError) {
         setTeachers([]);
         setError('تعذر تحميل سجل المعلمين. تحقق من صلاحية الإدارة وسياسات RLS.');
       } else if (profileRows?.length) {
-        const { data: loginRows, error: loginError } = await supabase.from('account_login_ids')
-          .select('user_id,login_id').in('user_id', profileRows.map((row) => row.id));
+        const loginRows = [];
+        let loginError = null;
+        const teacherIds = profileRows.map((row) => row.id);
+        for (let offset = 0; offset < teacherIds.length; offset += 200) {
+          const { data, error: batchError } = await supabase.from('account_login_ids').select('user_id,login_id').in('user_id', teacherIds.slice(offset, offset + 200));
+          if (batchError) { loginError = batchError; break; }
+          loginRows.push(...(data || []));
+        }
         if (loginError) setError('تعذر تحميل أرقام الدخول المرتبطة بالحسابات.');
         const loginByUser = Object.fromEntries((loginRows || []).map((row) => [row.user_id, row.login_id]));
         setTeachers(profileRows.map((row) => ({ ...row, login_id: loginByUser[row.id] || '' })));
@@ -290,11 +330,14 @@ function App() {
       setRecentActivity(activityRows || []);
       let reviews = [];
       if (submissionIds.length) {
-        const { data: reviewRows, error: reviewHistoryError } = await supabase.from('audit_logs')
-          .select('id,actor_id,action,entity_id,details,created_at').eq('entity_type', 'submission')
-          .in('entity_id', submissionIds).order('created_at', { ascending: false }).limit(2000);
-        if (reviewHistoryError) setError('تعذر تحميل سجل قرارات المراجعة.');
-        reviews = reviewRows || [];
+        for (let offset = 0; offset < submissionIds.length; offset += 100) {
+          const ids = submissionIds.slice(offset, offset + 100);
+          const reviewResult = await loadAllPages((start, size) => supabase.from('audit_logs')
+            .select('id,actor_id,action,entity_id,details,created_at').eq('entity_type', 'submission')
+            .in('entity_id', ids).order('created_at', { ascending: false }).range(start, start + size - 1));
+          if (reviewResult.error) { setError('تعذر تحميل سجل قرارات المراجعة كاملًا.'); reviews = []; break; }
+          reviews.push(...(reviewResult.data || []));
+        }
       }
       setReviewLogs(reviews);
       const actorIds = [...new Set([...(activityRows || []), ...reviews].map((row) => row.actor_id).filter(Boolean))];
@@ -351,6 +394,7 @@ function App() {
 
   const isStaff = profile?.role === 'admin';
   const teacherLoginIds = useMemo(() => Object.fromEntries(teachers.map((teacher) => [teacher.id, teacher.login_id || ''])), [teachers]);
+  const teacherProfiles = useMemo(() => Object.fromEntries(teachers.map((teacher) => [teacher.id, teacher])), [teachers]);
   const serviceNames = useMemo(() => Object.fromEntries(serviceOptions.map((service) => [service.id, service.title])), [serviceOptions]);
   const communityMeetings = useMemo(() => [...learningCommunityMeetings]
     .sort((left, right) => new Date(right.form_data?.community_meeting_date || right.submitted_at || right.created_at) - new Date(left.form_data?.community_meeting_date || left.submitted_at || left.created_at)), [learningCommunityMeetings]);
@@ -382,6 +426,25 @@ function App() {
     grouped[entry.entity_id].push({ ...entry, actor_name: reviewerNames[entry.actor_id] || 'الإدارة' });
     return grouped;
   }, {}), [reviewLogs, reviewerNames]);
+  const versionGroups = useMemo(() => {
+    const byId = Object.fromEntries(submissions.map((item) => [item.id, item]));
+    const groups = {};
+    submissions.forEach((item) => {
+      let root = item;
+      const visited = new Set([item.id]);
+      while (root.revision_of && byId[root.revision_of] && !visited.has(root.revision_of)) {
+        visited.add(root.revision_of);
+        root = byId[root.revision_of];
+      }
+      groups[root.id] ||= [];
+      groups[root.id].push(item);
+    });
+    return Object.values(groups).reduce((map, group) => {
+      const ordered = group.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+      ordered.forEach((item) => { map[item.id] = ordered; });
+      return map;
+    }, {});
+  }, [submissions]);
   const activityEntityNames = useMemo(() => Object.fromEntries([
     ...submissions.map((item) => [item.id, item.title || 'تسليم']),
     ...tasks.map((item) => [item.id, item.title || 'تكليف']),
@@ -811,7 +874,7 @@ function App() {
     }
   }
 
-  const pageTitle = page === 'submissions' && isStaff ? 'مراجعة التسليمات' : ({ overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية', visits: 'الزيارات الفنية', 'community-log': 'سجل مجتمعات التعلم', charter: 'ميثاق أخلاقيات التعليم', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', profile: 'بياناتي' }[page] || 'الرئيسية');
+  const pageTitle = page === 'submissions' && isStaff ? 'صندوق المراجعة' : ({ overview: 'الرئيسية', services: 'الخدمات', submissions: 'تسليماتي', tasks: isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية', visits: 'الزيارات الفنية', 'community-log': 'سجل مجتمعات التعلم', charter: 'ميثاق أخلاقيات التعليم', admin: 'لوحة الإدارة', teachers: 'إدارة المعلمين', 'teacher-follow-up': 'ملف متابعة المعلم', 'admin-reports': 'تقارير المتابعة', 'audit-log': 'سجل التدقيق', profile: 'بياناتي' }[page] || 'الرئيسية');
   const serviceHistory = submissionContext?.serviceId ? submissions.filter((item) => item.service_id === submissionContext.serviceId).sort((left, right) => new Date(right.created_at) - new Date(left.created_at)).slice(0, 4) : [];
   const curriculumPlanCount = submissionContext?.serviceSlug === 'curriculum-plans' ? submissions.filter((item) => item.service_id === submissionContext.serviceId && !item.revision_of && item.status !== 'draft').length : 0;
 
@@ -825,7 +888,12 @@ function App() {
           {navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-link ${page === id ? 'active' : ''}`} onClick={() => { setPage(id); setMobileNav(false); }}><Icon size={18} /><span>{label}</span>{id === 'submissions' && pendingCount > 0 && <em>{pendingCount}</em>}</button>)}
           {profile?.role === 'teacher' && <button className={`nav-link ${page === 'community-log' ? 'active' : ''}`} onClick={() => { setPage('community-log'); setMobileNav(false); }}><Users size={18} /><span>سجل مجتمعات التعلم</span>{unacknowledgedCommunityCount > 0 && <em>{unacknowledgedCommunityCount}</em>}</button>}
           {isStaff && <button className={`nav-link ${page === 'admin' ? 'active' : ''}`} onClick={() => { setPage('admin'); setMobileNav(false); }}><ShieldCheck size={18} /><span>لوحة الإدارة</span></button>}
-          {profile?.role === 'admin' && <button className={`nav-link ${page === 'teachers' ? 'active' : ''}`} onClick={() => { setPage('teachers'); setMobileNav(false); }}><UserPlus size={18} /><span>إدارة المعلمين</span></button>}
+          {profile?.role === 'admin' && <>
+            <button className={`nav-link ${page === 'teachers' ? 'active' : ''}`} onClick={() => { setPage('teachers'); setMobileNav(false); }}><UserPlus size={18} /><span>إدارة المعلمين</span></button>
+            <button className={`nav-link ${page === 'teacher-follow-up' ? 'active' : ''}`} onClick={() => { setPage('teacher-follow-up'); setMobileNav(false); }}><Users size={18} /><span>ملفات متابعة المعلمين</span></button>
+            <button className={`nav-link ${page === 'admin-reports' ? 'active' : ''}`} onClick={() => { setPage('admin-reports'); setMobileNav(false); }}><FileText size={18} /><span>تقارير المتابعة</span></button>
+            <button className={`nav-link ${page === 'audit-log' ? 'active' : ''}`} onClick={() => { setPage('audit-log'); setMobileNav(false); }}><Activity size={18} /><span>سجل التدقيق</span></button>
+          </>}
         </nav>
         <div className="sidebar-bottom"><div className="privacy-note"><LockKeyhole size={16} /><p>ملفاتك محفوظة في مساحة خاصة ولا تظهر إلا للمخولين.</p></div>
           {session ? <button className="nav-link" onClick={signOut}><LogOut size={18} /><span>تسجيل الخروج</span></button> : <button className="nav-link" onClick={() => setShowLogin(true)}><LogOut size={18} /><span>دخول الموظفين</span></button>}
@@ -848,17 +916,20 @@ function App() {
               <section className="dashboard-columns"><div className="panel"><div className="panel-heading"><div><span className="eyebrow">آخر التحديثات</span><h2>التسليمات الأخيرة</h2></div><button className="icon-button" onClick={() => setPage('submissions')} aria-label="عرض التسليمات"><ArrowLeft size={17} /></button></div>{session ? <SubmissionList items={submissions.slice(0, 4)} onReview={reviewSubmission} isStaff={isStaff} /> : <EmptyState icon={LockKeyhole} title="سجّل دخولك لمتابعة أعمالك" body="ستظهر هنا حالة التسليمات وملاحظات المراجعة الخاصة بحسابك." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}</div><div className="panel announcement-panel"><div className="panel-heading"><div><span className="eyebrow">إشعارات البوابة</span><h2>الإعلانات</h2></div><span className="soft-icon"><Bell size={17} /></span></div>{announcements.length ? announcements.slice(0, 4).map((item) => <article className="announcement-item" key={item.id}><span className="announcement-mark" /><div><h3>{item.title}</h3><p>{item.body}</p><small>{dateLabel(item.starts_at)}</small></div></article>) : <EmptyState icon={Bell} title="لا توجد إعلانات جديدة" body="ستظهر إعلانات الجهة هنا عند نشرها." />}</div></section>
             </>}
             {page === 'services' && <PageSection title="الخدمات" subtitle="اختر الخدمة المناسبة وقدّم عملك بخطوات واضحة."><div className="services-grid all-services">{services.map((item) => { const serviceId = serviceOptions.find((service) => service.slug === item.slug)?.id; const latest = latestServiceSubmission[serviceId]; const statusLabel = item.slug === 'teaching-charter' ? (charterAcknowledgement ? 'تم الاطلاع' : currentCharter ? 'بانتظار الاطلاع' : 'لم تنشر نسخة') : latest ? (statusLabels[latest.status] || 'قيد المتابعة') : session ? 'لم يبدأ بعد' : ''; return <ServiceCard key={item.slug} service={item} statusLabel={session && !isStaff ? statusLabel : ''} onClick={() => session ? openTeacherService(item) : setShowLogin(true)} />; })}</div></PageSection>}
-            {page === 'submissions' && <PageSection title={isStaff ? 'مراجعة التسليمات' : 'تسليماتي'} subtitle={isStaff ? 'ابحث وفلتر، ثم راجع المرفقات والقرارات والتسليمات المعادة.' : 'تتبّع حالة الأعمال وملاحظات الإدارة.'}>
+            {page === 'submissions' && <PageSection title={isStaff ? 'صندوق المراجعة' : 'تسليماتي'} subtitle={isStaff ? 'راجع الأعمال الجديدة والمعادة، وافتح بيانات المعلم والتكليف والمرفقات من القائمة.' : 'تتبّع حالة الأعمال وملاحظات الإدارة.'}>
               {isStaff ? <SubmissionFilters filters={submissionFilters} onChange={changeSubmissionFilter} onReset={resetSubmissionFilters} teachers={teachers} services={serviceOptions} resultCount={visibleSubmissions.length} totalCount={adminSummary?.totalSubmissions ?? submissions.length} onExport={exportAdminReport} onPrint={() => window.print()} exporting={reportExporting} /> : <div className="toolbar"><label className="search-field"><Search size={17} /><input placeholder="ابحث في تسليماتك" value={search} onChange={(event) => setSearch(event.target.value)} /></label>{session && <button className="button button-primary" onClick={() => openSubmission()}><FilePlus2 size={17} /> تسليم عمل جديد</button>}</div>}
               {session ? <>
-                <div className="panel table-panel"><ReviewQueue items={visibleSubmissions} filesBySubmission={filesBySubmission} teacherNames={teacherNames} serviceNames={serviceNames} taskNames={taskNames} reviewHistoryBySubmission={reviewHistoryBySubmission} latestRevisionByParent={latestRevisionByParent} onReview={reviewSubmission} onResubmit={(item) => openSubmission({ revisionOf: item.id, taskId: item.task_id, serviceId: item.service_id, title: item.title, formData: item.form_data || {} })} isStaff={isStaff} /></div>
+                <div className="panel table-panel"><ReviewQueue items={visibleSubmissions} filesBySubmission={filesBySubmission} teacherNames={teacherNames} teacherProfiles={teacherProfiles} tasks={tasks} versionGroups={versionGroups} serviceNames={serviceNames} taskNames={taskNames} reviewHistoryBySubmission={reviewHistoryBySubmission} latestRevisionByParent={latestRevisionByParent} onReview={reviewSubmission} onResubmit={(item) => openSubmission({ revisionOf: item.id, taskId: item.task_id, serviceId: item.service_id, title: item.title, formData: item.form_data || {} })} isStaff={isStaff} /></div>
                 {isStaff && <div className="admin-print-report"><h1>تقرير تسليمات المعلمين</h1><p>عدد النتائج: {visibleSubmissions.length} · تاريخ إعداد التقرير: {dateLabel(new Date().toISOString())}</p><table><thead><tr><th>المعلم</th><th>رقم الدخول</th><th>التخصص</th><th>الفئة / الخدمة</th><th>التسليم</th><th>الحالة</th><th>تاريخ الإرسال</th><th>ملاحظة الإدارة</th></tr></thead><tbody>{visibleSubmissions.map((item) => <tr key={item.id}><td>{teacherNames[item.teacher_id] || 'معلم'}</td><td dir="ltr">{teacherLoginIds[item.teacher_id] || ''}</td><td>{teachers.find((teacher) => teacher.id === item.teacher_id)?.subject || ''}</td><td>{serviceNames[item.service_id] || ''}</td><td>{item.title}</td><td>{statusLabels[item.status] || item.status}</td><td>{dateLabel(item.submitted_at || item.created_at)}</td><td>{item.review_note || ''}</td></tr>)}</tbody></table></div>}
               </> : <EmptyState icon={LockKeyhole} title="تحتاج إلى تسجيل الدخول" body="سجّل الدخول بحسابك المؤسسي لعرض التسليمات." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}
             </PageSection>}
-            {page === 'tasks' && <PageSection title={isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية'} subtitle={isStaff ? 'أنشئ التكليفات وحدد المعلمين والمواعيد وتابع التسليمات.' : 'مهام الأسبوع الحالي وسجل التكليفات السابقة الخاصة بحسابك.'}>{session ? isStaff ? <AdminTasks tasks={tasks} teachers={teachers.filter((teacher) => teacher.is_active)} services={serviceOptions} assignees={taskAssignees} acknowledgements={taskAcknowledgements} submissions={submissions} busy={taskBusy} onCreateTask={createTask} onSetActive={setTaskActive} /> : <TeacherTasksView tasks={tasks} submissions={submissions} acknowledgements={taskAcknowledgements} userId={session.user.id} serviceNames={serviceNames} onOpenTask={(task) => openSubmission({ taskId: task.id, serviceId: task.service_id, title: task.title })} onAcknowledge={async (taskId) => { const { error: ackError } = await supabase.from('task_acknowledgements').upsert({ task_id: taskId, user_id: session.user.id }, { onConflict: 'task_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع.'); else { setNotice('تم تأكيد الاطلاع على المهمة.'); await refresh(); } }} /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
+            {page === 'tasks' && <PageSection title={isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية'} subtitle={isStaff ? 'أنشئ التكليفات وحدد المعلمين والمواعيد وتابع التسليمات.' : 'مهام الأسبوع الحالي وسجل التكليفات السابقة الخاصة بحسابك.'}>{session ? isStaff ? <AdminTasks tasks={tasks} teachers={teachers.filter((teacher) => teacher.is_active)} services={serviceOptions} assignees={taskAssignees} acknowledgements={taskAcknowledgements} submissions={submissions} busy={taskBusy} initialFilter={adminTaskFilter} onCreateTask={createTask} onSetActive={setTaskActive} /> : <TeacherTasksView tasks={tasks} submissions={submissions} acknowledgements={taskAcknowledgements} userId={session.user.id} serviceNames={serviceNames} onOpenTask={(task) => openSubmission({ taskId: task.id, serviceId: task.service_id, title: task.title })} onAcknowledge={async (taskId) => { const { error: ackError } = await supabase.from('task_acknowledgements').upsert({ task_id: taskId, user_id: session.user.id }, { onConflict: 'task_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع.'); else { setNotice('تم تأكيد الاطلاع على المهمة.'); await refresh(); } }} /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'visits' && <PageSection title="الزيارات الفنية" subtitle="تابع مواعيد الزيارات وإشعاراتها.">{session ? visits.length ? <div className="task-list">{visits.map((visit) => <article className="task-card" key={visit.id}><span className="task-icon"><CalendarDays size={19} /></span><div className="task-copy"><h3>{visit.title}</h3><p>حالة الزيارة: {visit.status || 'مجدولة'}</p><small><CalendarDays size={14} /> {dateLabel(visit.scheduled_at)}</small></div><button className="button button-secondary" onClick={async () => { const { error: ackError } = await supabase.from('visit_acknowledgements').upsert({ visit_id: visit.id, user_id: session.user.id }, { onConflict: 'visit_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع على الزيارة.'); else setNotice('تم تأكيد الاطلاع على الزيارة.'); }}>تأكيد الاطلاع</button></article>)}</div> : <EmptyState icon={CalendarDays} title="لا توجد زيارات مجدولة" body="عند جدولة زيارة فنية ستظهر تفاصيلها هنا." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
-            {page === 'admin' && <PageSection title="لوحة الإدارة" subtitle="مؤشرات الأعمال ومواعيدها وسجل أحدث الإجراءات.">{profile?.role === 'admin' && profile.is_active ? <><AdminDashboard summary={adminSummary} activities={recentActivity} actorNames={reviewerNames} entityNames={adminEntityNames} onOpenSubmissions={() => setPage('submissions')} onOpenTasks={() => setPage('tasks')} onRefresh={refresh} refreshing={refreshing} /><section className="panel admin-recent-panel"><div className="panel-heading"><div><span className="eyebrow">الأعمال الحديثة</span><h2>آخر التسليمات</h2><p>عاين المرفق أو أرسل قرار المراجعة وملاحظته من هنا.</p></div><button className="text-button" onClick={() => setPage('submissions')}>عرض سجل التسليمات <ArrowLeft size={15} /></button></div><ReviewQueue items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} filesBySubmission={filesBySubmission} fileLoadError={submissionFilesUnavailable} teacherNames={teacherNames} serviceNames={serviceNames} taskNames={taskNames} reviewHistoryBySubmission={reviewHistoryBySubmission} latestRevisionByParent={latestRevisionByParent} isStaff={isStaff} onReview={reviewSubmission} compact /></section></> : <EmptyState icon={ShieldCheck} title="هذه الصفحة للإدارة" body="يلزم حساب إدارة نشط للوصول إلى المؤشرات." />}</PageSection>}
+            {page === 'admin' && <PageSection title="لوحة الإدارة" subtitle="مؤشرات الأعمال ومواعيدها وسجل أحدث الإجراءات.">{profile?.role === 'admin' && profile.is_active ? <><AdminDashboard summary={adminSummary} activities={recentActivity} actorNames={reviewerNames} entityNames={adminEntityNames} onOpenSubmissions={(status) => { setSubmissionFilters({ ...submissionFilters, status }); setPage('submissions'); }} onOpenTasks={() => { setAdminTaskFilter('overdue'); setPage('tasks'); }} onRefresh={refresh} refreshing={refreshing} /><section className="panel admin-recent-panel"><div className="panel-heading"><div><span className="eyebrow">الأعمال الحديثة</span><h2>آخر التسليمات</h2><p>عاين المرفق أو أرسل قرار المراجعة وملاحظته من هنا.</p></div><button className="text-button" onClick={() => setPage('submissions')}>عرض سجل التسليمات <ArrowLeft size={15} /></button></div><ReviewQueue items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} filesBySubmission={filesBySubmission} fileLoadError={submissionFilesUnavailable} teacherNames={teacherNames} teacherProfiles={teacherProfiles} tasks={tasks} versionGroups={versionGroups} serviceNames={serviceNames} taskNames={taskNames} reviewHistoryBySubmission={reviewHistoryBySubmission} latestRevisionByParent={latestRevisionByParent} isStaff={isStaff} onReview={reviewSubmission} compact /></section></> : <EmptyState icon={ShieldCheck} title="هذه الصفحة للإدارة" body="يلزم حساب إدارة نشط للوصول إلى المؤشرات." />}</PageSection>}
             {page === 'teachers' && (profile?.role === 'admin' && profile.is_active ? <TeacherAdmin teachers={teachers} loading={refreshing} creating={creatingTeacher} updating={updatingTeacher} archivingId={archivingTeacherId} credentials={teacherCredentials} onCreate={createTeacher} onUpdate={updateTeacher} onSetActive={setTeacherActive} onDismissCredentials={() => setTeacherCredentials(null)} /> : <PageSection title="إدارة المعلمين" subtitle="إدارة الحسابات متاحة للمدير النشط فقط."><EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط للوصول إلى سجل المعلمين." /></PageSection>)}
+            {page === 'teacher-follow-up' && <PageSection title="ملف متابعة المعلم" subtitle="بيانات المعلم وتسليماته والتزاماته في مكان واحد.">{profile?.role === 'admin' && profile.is_active ? <TeacherFollowUp teachers={teachers} tasks={tasks} assignees={taskAssignees} submissions={submissions} services={serviceOptions} onOpenSubmission={(item) => { setSubmissionFilters({ ...submissionFilters, teacherId: item.teacher_id }); setPage('submissions'); }} /> : <EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط." />}</PageSection>}
+            {page === 'admin-reports' && <PageSection title="تقارير المتابعة" subtitle="ملخص الإنجاز والتأخر حسب المعلم والخدمة وفترة الموعد.">{profile?.role === 'admin' && profile.is_active ? <AdminReports teachers={teachers} tasks={tasks} assignees={taskAssignees} submissions={submissions} services={serviceOptions} /> : <EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط." />}</PageSection>}
+            {page === 'audit-log' && <PageSection title="سجل التدقيق" subtitle="سجل زمني للإجراءات الإدارية المسجلة في قاعدة البيانات.">{profile?.role === 'admin' && profile.is_active ? <AdminAuditLog actorNames={reviewerNames} entityNames={adminEntityNames} /> : <EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط." />}</PageSection>}
             {page === 'profile' && <PageSection title="بياناتي" subtitle="بيانات حسابك وصلاحياته.">{session ? <div className="panel profile-panel"><div className="profile-large">{(profile?.full_name || loginId || 'م').slice(0, 1)}</div><div><span className="eyebrow">الحساب الحالي</span><h2>{profile?.full_name || 'الاسم غير مسجل'}</h2><p dir="ltr">رقم الدخول: {loginId || 'غير مسجل'}</p><div className="profile-tags"><span>{roleLabels[profile?.role] || 'غير محدد'}</span>{profile?.subject && <span>{profile.subject}</span>}{profile?.department && <span>{profile.department}</span>}</div></div><button className="button button-secondary" onClick={signOut}><LogOut size={16} /> تسجيل الخروج</button></div> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'community-log' && <PageSection title="سجل اجتماعات مجتمعات التعلم المهنية" subtitle="راجع لقاءاتك وتقاريرها وحالة المراجعة، وسجّل اطلاعك على كل تقرير.">{session && profile?.role === 'teacher' ? <><div className="community-log-toolbar"><p>تظهر هنا تقاريرك المرسلة فقط، مرتبة من الأحدث حسب تاريخ اللقاء، مع تفاصيل الأهداف والقرارات والأثر.</p><button className="button button-primary" onClick={() => { const service = serviceOptions.find((item) => item.slug === 'learning-communities'); if (!service) return setError('خدمة مجتمعات التعلم غير متاحة حاليًا.'); openSubmission({ serviceId: service.id, serviceSlug: service.slug, serviceTitle: service.title }); }}><FilePlus2 size={17} /> تسجيل اجتماع جديد</button></div>{communityLogLoadFailed ? <EmptyState icon={AlertCircle} title="تعذر تحميل سجل الاجتماعات" body="حدث خطأ أثناء جلب السجل؛ استخدم زر التحديث وحاول مرة أخرى." /> : communityMeetings.length ? <div className="panel table-panel"><ReviewQueue items={communityMeetings} filesBySubmission={communityFilesBySubmission} serviceNames={serviceNames} communityAcknowledgements={communityAcknowledgements} acknowledgementLoadError={communityAcknowledgementLoadFailed} fileLoadError={communityFilesUnavailable} onAcknowledge={acknowledgeCommunityReport} acknowledgingId={acknowledgingCommunityId} communityLog isStaff={false} /></div> : <EmptyState icon={Users} title="لا توجد تقارير اجتماعات مرسلة" body="عند إرسال تقرير مجتمع التعلم سيظهر هنا سجل اللقاء ومرفقه وحالة الاطلاع." action="تسجيل اجتماع جديد" onClick={() => { const service = serviceOptions.find((item) => item.slug === 'learning-communities'); if (!service) return setError('خدمة مجتمعات التعلم غير متاحة حاليًا.'); openSubmission({ serviceId: service.id, serviceSlug: service.slug, serviceTitle: service.title }); }} />}</> : session ? <EmptyState icon={ShieldCheck} title="سجل المعلم" body="هذه الصفحة مخصصة لحسابات المعلمين." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'charter' && <PageSection title="ميثاق أخلاقيات مهنة التعليم" subtitle="اقرأ النسخة المنشورة وسجّل اطلاعك عليها.">{!session ? <LoginPrompt onClick={() => setShowLogin(true)} /> : currentCharter ? <div className="charter-layout"><article className="panel charter-content"><div className="panel-heading"><div><span className="eyebrow">{currentCharter.version ? `النسخة ${currentCharter.version}` : 'النسخة الحالية'}</span><h2>{currentCharter.title || 'ميثاق أخلاقيات مهنة التعليم'}</h2></div><FileText size={19} /></div><div className="charter-text">{currentCharter.content}</div></article><aside className="panel charter-ack"><span className={`charter-status ${charterAcknowledgement ? 'acknowledged' : ''}`}>{charterAcknowledgement ? 'تم الاطلاع' : 'بانتظار الاطلاع'}</span>{charterAcknowledgement ? <p>سُجّل اطلاعك على النسخة الحالية بتاريخ {dateLabel(charterAcknowledgement.acknowledged_at)}.</p> : <><p>بعد قراءة محتوى الميثاق، أكد اطلاعك لتسجيل التاريخ على هذه النسخة.</p><button className="button button-primary full-width" onClick={acknowledgeCharter}><Check size={16} /> أؤكد الاطلاع</button></>}</aside></div> : <div className="panel"><EmptyState icon={FileText} title="لم تُنشر نسخة من الميثاق بعد" body="ستظهر النسخة هنا عندما تنشرها الإدارة." /></div>}</PageSection>}

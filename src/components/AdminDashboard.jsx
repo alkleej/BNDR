@@ -9,7 +9,9 @@ const actions = {
   teacher_archived: 'أرشفة معلم',
   teacher_restored: 'استعادة معلم',
   teacher_created: 'إنشاء حساب معلم',
+  teacher_updated: 'تعديل بيانات معلم',
   task_created: 'نشر تكليف',
+  task_updated: 'تعديل تكليف',
   task_activated: 'إعادة تفعيل تكليف',
   task_deactivated: 'إيقاف تكليف',
 };
@@ -33,11 +35,16 @@ export default function AdminDashboard({ summary, activities = [], actorNames = 
 
     <section className="admin-metrics-grid" aria-label="مؤشرات الإدارة">
       <Metric icon={Users} label="المعلمون النشطون" value={summary?.teachers} tone="teal" />
-      <Metric icon={Clock3} label="بانتظار المراجعة" value={summary?.pending} tone="amber" onClick={onOpenSubmissions} />
-      <Metric icon={CheckCheck} label="معتمدة" value={summary?.approved} tone="green" onClick={onOpenSubmissions} />
-      <Metric icon={AlertCircle} label="معادة للتعديل" value={summary?.needsRevision} tone="plum" onClick={onOpenSubmissions} />
-      <Metric icon={FileText} label="مرفوضة" value={summary?.rejected} tone="slate" onClick={onOpenSubmissions} />
+      <Metric icon={Clock3} label="بانتظار المراجعة" value={summary?.pending} tone="amber" onClick={() => onOpenSubmissions('pending')} />
+      <Metric icon={CheckCheck} label="معتمدة" value={summary?.approved} tone="green" onClick={() => onOpenSubmissions('approved')} />
+      <Metric icon={AlertCircle} label="معادة للتعديل" value={summary?.needsRevision} tone="plum" onClick={() => onOpenSubmissions('needs_revision')} />
+      <Metric icon={FileText} label="مرفوضة" value={summary?.rejected} tone="slate" onClick={() => onOpenSubmissions('rejected')} />
       <Metric icon={CalendarClock} label="متأخرة عن الموعد" value={summary?.overdue} tone="red" onClick={onOpenTasks} />
+    </section>
+
+    <section className="panel admin-action-required" aria-label="يتطلب إجراء">
+      <div><span className="eyebrow">يتطلب إجراء</span><h2>{Number(summary?.pending || 0) + Number(summary?.overdue || 0)} عنصرًا يحتاج متابعة</h2><p>يتطابق تعريف التأخر مع دالة قاعدة البيانات: تكليف نشط تجاوز موعده ولم يُسلّم فيه عمل في الموعد أو قبله.</p></div>
+      <div className="admin-action-links"><button type="button" className="button button-primary" onClick={() => onOpenSubmissions('pending')}>مراجعة {summary?.pending ?? 0} تسليم</button><button type="button" className="button button-secondary" onClick={onOpenTasks}>متابعة {summary?.overdue ?? 0} التزام متأخر</button></div>
     </section>
 
     <section className="panel admin-activity-panel">

@@ -1,6 +1,7 @@
 import { FileDown, Printer, RotateCcw, Search } from 'lucide-react';
 
 const statuses = [
+  ['pending', 'بانتظار إجراء المراجعة'],
   ['submitted', 'بانتظار المراجعة'],
   ['in_review', 'قيد المراجعة'],
   ['approved', 'معتمد'],
