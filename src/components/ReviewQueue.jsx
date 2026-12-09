@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Download, Eye, FileText, LoaderCircle, X } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
+import TeacherVisitReport from './TeacherVisitReport';
 
 const statusLabels = {
   draft: 'مسودة',
@@ -35,6 +36,7 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const previewRequest = useRef(0);
+  const [visitReportSubmission, setVisitReportSubmission] = useState(null);
   const acknowledgementBySubmission = Object.fromEntries(communityAcknowledgements.map((entry) => [entry.submission_id, entry]));
   const sortedItems = useMemo(() => [...items].sort((left, right) => {
     if (sortMode === 'due_asc') return new Date(tasks.find((task) => task.id === left.task_id)?.due_at || '9999-12-31') - new Date(tasks.find((task) => task.id === right.task_id)?.due_at || '9999-12-31');
@@ -82,6 +84,7 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
       <table><thead><tr><th>العمل</th>{isStaff && <th>المعلم</th>}<th>الحالة</th><th>تاريخ الإرسال</th><th>المرفقات</th>{onAcknowledge && !isStaff && <th>الاطلاع</th>}{isStaff && <th>إجراءات</th>}</tr></thead>
         <tbody>{sortedItems.map((item) => {
           const files = filesBySubmission[item.id] || [];
+          const isVisitReport = Boolean(item.form_data?.visit_date && item.form_data?.visited_teacher_name);
           return <tr key={item.id}>
             <td>
               <strong>{item.title || 'عمل بدون عنوان'}</strong>
@@ -90,6 +93,7 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
               {item.revision_of && <small className="review-revision-badge">نسخة معادة بعد طلب التعديل</small>}
               {item.review_note && <small className="review-note-inline">آخر ملاحظة: {item.review_note}</small>}
               {isStaff && item.form_data && Object.keys(item.form_data).length > 0 && <details className="teacher-form-data"><summary>تفاصيل النموذج للمراجع</summary><dl>{Object.entries(item.form_data).filter(([, value]) => value !== '' && value != null).map(([key, value]) => <div key={key}><dt>{formFieldLabels[key] || key.replaceAll('_', ' ')}</dt><dd>{Array.isArray(value) ? value.join('، ') : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details>}
+              {isStaff && isVisitReport && <button type="button" className="mini-action visit-report-open" onClick={() => setVisitReportSubmission(item)}><FileText size={14} /> معاينة تقرير الزيارة / PDF</button>}
               {latestRevisionByParent[item.id] && <small className="review-resubmitted-note">أُعيد التسليم بتاريخ {dateLabel(latestRevisionByParent[item.id].submitted_at || latestRevisionByParent[item.id].created_at)}</small>}
               {versionGroups[item.id]?.length > 0 && <details className="review-history-details"><summary>تسلسل النسخ والقرارات ({versionGroups[item.id].length})</summary><div className="review-history-list">{versionGroups[item.id].map((version) => <span key={`v:${version.id}`}><strong>نسخة: {statusLabels[version.status] || version.status}</strong><small>{dateLabel(version.submitted_at || version.created_at)} · {version.id === item.id ? 'هذا التسليم' : version.revision_of ? 'نسخة لاحقة' : 'الأصل'}</small>{version.review_note && <em>ملاحظة: {version.review_note}</em>}{(reviewHistoryBySubmission[version.id] || []).map((entry) => <small key={entry.id}>{statusLabels[entry.action] || entry.action} · {entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}{entry.details?.note ? ` — ${entry.details.note}` : ''}</small>)}</span>)}</div></details>}
               {!versionGroups[item.id]?.length && reviewHistoryBySubmission[item.id]?.length > 0 && <details className="review-history-details"><summary>سجل المراجعة ({reviewHistoryBySubmission[item.id].length})</summary><div className="review-history-list">{reviewHistoryBySubmission[item.id].map((entry) => <span key={entry.id}><strong>{statusLabels[entry.action] || entry.action}</strong><small>{entry.actor_name || 'الإدارة'} · {dateLabel(entry.created_at)}</small>{entry.details?.note && <em>{entry.details.note}</em>}</span>)}</div></details>}
@@ -123,5 +127,6 @@ export default function ReviewQueue({ items, filesBySubmission, teacherNames = {
         </div>}
       </section>
     </div>}
+    {visitReportSubmission && <TeacherVisitReport submission={visitReportSubmission} files={filesBySubmission[visitReportSubmission.id] || []} teacherName={teacherNames[visitReportSubmission.teacher_id] || ''} teacherProfile={teacherProfiles[visitReportSubmission.teacher_id] || {}} onReview={onReview} onClose={() => setVisitReportSubmission(null)} />}
   </>;
 }
