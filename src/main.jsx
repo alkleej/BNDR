@@ -601,8 +601,8 @@ function App() {
           : 'تعذر إنشاء التسليم. تحقق من الاتصال وصلاحيات الحساب والمهاجرات المطبقة.');
       }
       for (const file of files) {
-        const safeName = file.name.normalize('NFKC').replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(-100);
-        const storageKey = `${session.user.id}/${row.id}/${crypto.randomUUID()}-${safeName}`;
+        const safeExtension = file.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() || '';
+        const storageKey = `${session.user.id}/${row.id}/${crypto.randomUUID()}${safeExtension}`;
         const { error: uploadError } = await supabase.storage.from('works').upload(storageKey, file, { contentType: file.type || 'application/octet-stream', upsert: false });
         if (uploadError) {
           setError('أُنشئت المسودة لكن تعذر رفع الملف؛ تحقق من النوع والحجم وقواعد التخزين الخاصة.');
