@@ -58,6 +58,13 @@ export default function AdminAnnouncements({ userId }) {
     }
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    const title = String(form.get('title') || '').trim();
+    const body = String(form.get('body') || '').trim();
+    const isPublished = form.get('is_published') === 'on';
+    if (!title || !body) {
+      setError('أدخل عنوانًا ونصًا غير فارغين للإعلان.');
+      return;
+    }
     const startsAt = new Date(String(form.get('starts_at') || ''));
     const endsAtValue = String(form.get('ends_at') || '').trim();
     const endsAt = endsAtValue ? new Date(endsAtValue) : null;
@@ -74,11 +81,11 @@ export default function AdminAnnouncements({ userId }) {
     setError('');
     setNotice('');
     const { error: insertError } = await supabase.from('announcements').insert({
-      title: String(form.get('title') || '').trim(),
-      body: String(form.get('body') || '').trim(),
+      title,
+      body,
       starts_at: startsAt.toISOString(),
       ends_at: endsAt?.toISOString() || null,
-      is_published: form.get('is_published') === 'on',
+      is_published: isPublished,
       created_by: userId,
     });
     setSaving(false);
@@ -87,7 +94,7 @@ export default function AdminAnnouncements({ userId }) {
       return;
     }
     formElement.reset();
-    setNotice('تم حفظ الإعلان. سيظهر للمعلمين حسب حالة النشر وموعد البداية والانتهاء.');
+    setNotice(isPublished ? 'حُفظ الإعلان منشورًا؛ سيظهر للمعلمين والزوار بعد موعد بدايته وحتى موعد انتهائه.' : 'حُفظ الإعلان كمسودة؛ لن يظهر للمعلمين أو الزوار حتى نشره.');
     await loadAnnouncements();
   }
 

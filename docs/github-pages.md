@@ -12,3 +12,8 @@
 
 - [اختيار مصدر النشر لموقع GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 - [واجهات REST لمواقع GitHub Pages](https://docs.github.com/en/rest/pages/pages)
+
+
+## صفحة ما قبل الدخول والإعلانات
+
+تظهر للزائر صفحة ترحيب مختصرة باسم «بوابة ثانوية الخليج» مع زر دخول وقسم الإعلانات؛ تبقى الخدمات ولوحات العمل داخل مساحة الحساب بعد تسجيل الدخول. يستخدم العرض العام RPC `get_public_announcements` في migration 017، وتعيد فقط `id` والعنوان والنص وموعد البداية لستة إعلانات منشورة وسارية. لا يحصل دور `anon` على `SELECT` من جدول الإعلانات أو حقول الإدارة، وتُحمّل الصفحة المسجلة دخولها إعلاناتها من مسارها المعتاد.

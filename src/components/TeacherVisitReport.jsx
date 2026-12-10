@@ -118,7 +118,7 @@ export default function TeacherVisitReport({ submission, files = [], teacherName
         <header className="modal-header"><div><h2>تقرير الزيارة الصفية</h2><p>{submission?.title || 'زيارة صفية'} · {status}</p></div><button className="icon-button" type="button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button></header>
         <div className="visit-report-actions"><button type="button" className="button button-primary" onClick={printReport} disabled={loadingPhotos}><Printer size={16} /> طباعة / حفظ PDF</button><span>من نافذة الطباعة اختر «حفظ كملف PDF».</span></div>
         <article className="visit-report-preview">
-          <div className="visit-report-heading"><div><span className="eyebrow">بوابة تسليم أعمال المعلمين</span><h3>تقرير زيارة صفية</h3><p>{submission?.title || 'زيارة صفية'}</p></div><span className="visit-report-status">{status}</span></div>
+          <div className="visit-report-heading"><div><span className="eyebrow">بوابة ثانوية الخليج</span><h3>تقرير زيارة صفية</h3><p>{submission?.title || 'زيارة صفية'}</p></div><span className="visit-report-status">{status}</span></div>
           <section className="visit-report-section"><h4>بيانات الزيارة</h4><dl className="visit-report-details">
             {visitFields.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{key === 'visit_date' ? dateLabel(formData[key]) : valueText(formData[key])}</dd></div>)}
             <div><dt>المعلم مقدم التقرير</dt><dd>{teacherName || '—'}</dd></div>
@@ -140,7 +140,7 @@ export default function TeacherVisitReport({ submission, files = [], teacherName
       </section>
     </div>
     {createPortal(<article className="visit-report-print" dir="rtl">
-      <header className="visit-print-header"><div><small>بوابة تسليم أعمال المعلمين</small><h1>تقرير زيارة صفية</h1><p>{submission?.title || 'زيارة صفية'}</p></div><span>{status}</span></header>
+      <header className="visit-print-header"><div><small>بوابة ثانوية الخليج</small><h1>تقرير زيارة صفية</h1><p>{submission?.title || 'زيارة صفية'}</p></div><span>{status}</span></header>
       <section className="visit-print-section"><h2>بيانات الزيارة</h2><dl className="visit-print-details">
         {visitFields.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{key === 'visit_date' ? dateLabel(formData[key]) : valueText(formData[key])}</dd></div>)}
         <div><dt>المعلم مقدم التقرير</dt><dd>{teacherName || '—'}</dd></div>
