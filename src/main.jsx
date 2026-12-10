@@ -15,6 +15,7 @@ import TeacherFollowUp from './components/TeacherFollowUp';
 import AdminDashboard from './components/AdminDashboard';
 import AdminAnnouncements from './components/AdminAnnouncements';
 import AdminTasks from './components/AdminTasks';
+import VisitWorkflow from './components/VisitWorkflow';
 import TeacherServiceFields from './components/TeacherServiceFields';
 import TeacherTasksView, { TeacherWeeklyTasks } from './components/TeacherTasks';
 import SubmissionFilters from './components/SubmissionFilters';
@@ -22,6 +23,7 @@ import { filterSubmissions, makeSubmissionsCsv } from './lib/adminReporting';
 import './styles.css';
 import './components/admin-workflows.css';
 import './components/admin-dashboard.css';
+import './components/visit-workflow.css';
 import { createRoot } from 'react-dom/client';
 
 const services = [
@@ -106,6 +108,7 @@ function App() {
   const [reviewing, setReviewing] = useState(false);
   const [submissionFilesUnavailable, setSubmissionFilesUnavailable] = useState(false);
   const [taskBusy, setTaskBusy] = useState(false);
+  const [visitBusy, setVisitBusy] = useState(false);
   const [reportExporting, setReportExporting] = useState(false);
   const [submissionSort, setSubmissionSort] = useState('submitted_desc');
   const [adminTaskFilter, setAdminTaskFilter] = useState('active');
@@ -167,7 +170,7 @@ function App() {
       submissionRequest,
       supabase.from('announcements').select('id,title,body,starts_at').eq('is_published', true).lte('starts_at', announcementNow).or(`ends_at.is.null,ends_at.gt.${announcementNow}`).order('starts_at', { ascending: false }).limit(6),
       taskRequest,
-      supabase.from('visits').select('id,title,scheduled_at,status,teacher_id').order('scheduled_at', { ascending: true }).limit(10),
+      supabase.from('visits').select('id,title,description,scheduled_at,status,teacher_id,response_status,response_note,responded_at,feedback_note,feedback_by,feedback_at').order('scheduled_at', { ascending: true }).limit(500),
       supabase.from('services').select('id,title,slug,is_active').order('sort_order', { ascending: true }).limit(50),
       summaryRequest,
     ]);
@@ -407,7 +410,7 @@ function App() {
   }, {}), [communityMeetingFiles]);
   const unacknowledgedCommunityCount = communityAcknowledgementLoadFailed ? 0 : communityMeetings.filter((item) => !communityAcknowledgements.some((ack) => ack.submission_id === item.id)).length;
   const taskNames = useMemo(() => Object.fromEntries(tasks.map((task) => [task.id, task.title])), [tasks]);
-  const adminEntityNames = useMemo(() => Object.fromEntries([...submissions.map((row) => [row.id, row.title || 'تسليم']), ...tasks.map((row) => [row.id, row.title || 'تكليف']), ...teachers.map((row) => [row.id, row.full_name || 'معلم'])]), [submissions, tasks, teachers]);
+  const adminEntityNames = useMemo(() => Object.fromEntries([...submissions.map((row) => [row.id, row.title || 'تسليم']), ...tasks.map((row) => [row.id, row.title || 'تكليف']), ...teachers.map((row) => [row.id, row.full_name || 'معلم']), ...visits.map((row) => [row.id, row.title || 'زيارة فنية'])]), [submissions, tasks, teachers, visits]);
   const visibleSubmissions = useMemo(() => isStaff
     ? filterSubmissions(submissions, submissionFilters, { teacherNames, teacherLoginIds, serviceNames, taskNames, statusLabels })
     : submissions.filter((item) => `${item.title || ''} ${statusLabels[item.status] || item.status} ${item.review_note || ''}`.toLocaleLowerCase('ar').includes(search.toLocaleLowerCase('ar'))),
@@ -809,6 +812,82 @@ function App() {
     }
   }
 
+  async function createTechnicalVisit(values) {
+    if (!supabase || profile?.role !== 'admin' || !profile.is_active) return false;
+    setVisitBusy(true);
+    setError('');
+    try {
+      const { error: createError } = await supabase.rpc('admin_create_technical_visit', {
+        p_title: values.title,
+        p_objective: values.description,
+        p_teacher_id: values.teacher_id,
+        p_scheduled_at: values.scheduled_at,
+      });
+      if (createError) {
+        const message = createError.message || '';
+        setError(message.includes('invalid_visit_teacher') ? 'المعلم المختار غير نشط أو لم يعد متاحًا.' : message.includes('invalid_visit_details') ? 'أدخل عنوانًا وهدفًا واضحين وحدد موعدًا مستقبليًا.' : 'تعذر إرسال موعد الزيارة. تحقق من صلاحية الإدارة وتطبيق migration 016.');
+        return false;
+      }
+      setNotice('أُرسل موعد الزيارة للمعلم وحُفظ في سجل الإجراءات.');
+      await refresh();
+      return true;
+    } catch {
+      setError('تعذر الاتصال بإجراء إنشاء موعد الزيارة.');
+      return false;
+    } finally {
+      setVisitBusy(false);
+    }
+  }
+
+  async function respondToTechnicalVisit(visitId, response) {
+    if (!supabase || profile?.role !== 'teacher' || !profile.is_active) return false;
+    setVisitBusy(true);
+    setError('');
+    try {
+      const { error: responseError } = await supabase.rpc('teacher_respond_technical_visit', {
+        p_visit_id: visitId,
+        p_response: response,
+        p_note: null,
+      });
+      if (responseError) {
+        setError(responseError.message?.includes('visit_not_available_for_response') ? 'سبق الرد على هذا الموعد أو لم يعد متاحًا.' : 'تعذر حفظ ردك على الزيارة. تحقق من الصلاحية وتطبيق migration 016.');
+        return false;
+      }
+      setNotice(response === 'accepted' ? 'تم قبول موعد الزيارة.' : 'تم تسجيل الاعتذار عن الزيارة.');
+      await refresh();
+      return true;
+    } catch {
+      setError('تعذر الاتصال بإجراء الرد على الزيارة.');
+      return false;
+    } finally {
+      setVisitBusy(false);
+    }
+  }
+
+  async function addTechnicalVisitFeedback(visitId, feedback) {
+    if (!supabase || profile?.role !== 'admin' || !profile.is_active) return false;
+    setVisitBusy(true);
+    setError('');
+    try {
+      const { error: feedbackError } = await supabase.rpc('admin_add_technical_visit_feedback', {
+        p_visit_id: visitId,
+        p_feedback: feedback,
+      });
+      if (feedbackError) {
+        setError(feedbackError.message?.includes('visit_not_ready_for_feedback') ? 'لا تُضاف التغذية الراجعة إلا بعد قبول المعلم، وتُسجل مرة واحدة.' : 'تعذر حفظ التغذية الراجعة. تحقق من صلاحية الإدارة وتطبيق migration 016.');
+        return false;
+      }
+      setNotice('حُفظت التغذية الراجعة للزيارة في سجلها.');
+      await refresh();
+      return true;
+    } catch {
+      setError('تعذر الاتصال بإجراء حفظ التغذية الراجعة.');
+      return false;
+    } finally {
+      setVisitBusy(false);
+    }
+  }
+
   async function exportAdminReport() {
     if (!supabase || profile?.role !== 'admin' || !profile.is_active) return;
     setReportExporting(true);
@@ -930,7 +1009,7 @@ function App() {
               </> : <EmptyState icon={LockKeyhole} title="تحتاج إلى تسجيل الدخول" body="سجّل الدخول بحسابك المؤسسي لعرض التسليمات." action="دخول الموظفين" onClick={() => setShowLogin(true)} />}
             </PageSection>}
             {page === 'tasks' && <PageSection title={isStaff ? 'إدارة التكليفات' : 'المهام الأسبوعية'} subtitle={isStaff ? 'أنشئ التكليفات وحدد المعلمين والمواعيد وتابع التسليمات.' : 'مهام الأسبوع الحالي وسجل التكليفات السابقة الخاصة بحسابك.'}>{session ? isStaff ? <AdminTasks tasks={tasks} teachers={teachers.filter((teacher) => teacher.is_active)} services={serviceOptions} assignees={taskAssignees} acknowledgements={taskAcknowledgements} submissions={submissions} busy={taskBusy} initialFilter={adminTaskFilter} onCreateTask={createTask} onSetActive={setTaskActive} /> : <TeacherTasksView tasks={tasks} submissions={submissions} acknowledgements={taskAcknowledgements} userId={session.user.id} serviceNames={serviceNames} onOpenTask={(task) => openSubmission({ taskId: task.id, serviceId: task.service_id, title: task.title })} onAcknowledge={async (taskId) => { const { error: ackError } = await supabase.from('task_acknowledgements').upsert({ task_id: taskId, user_id: session.user.id }, { onConflict: 'task_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع.'); else { setNotice('تم تأكيد الاطلاع على المهمة.'); await refresh(); } }} /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
-            {page === 'visits' && <PageSection title="الزيارات الفنية" subtitle="تابع مواعيد الزيارات وإشعاراتها.">{session ? visits.length ? <div className="task-list">{visits.map((visit) => <article className="task-card" key={visit.id}><span className="task-icon"><CalendarDays size={19} /></span><div className="task-copy"><h3>{visit.title}</h3><p>حالة الزيارة: {visit.status || 'مجدولة'}</p><small><CalendarDays size={14} /> {dateLabel(visit.scheduled_at)}</small></div><button className="button button-secondary" onClick={async () => { const { error: ackError } = await supabase.from('visit_acknowledgements').upsert({ visit_id: visit.id, user_id: session.user.id }, { onConflict: 'visit_id,user_id' }); if (ackError) setError('تعذر تأكيد الاطلاع على الزيارة.'); else setNotice('تم تأكيد الاطلاع على الزيارة.'); }}>تأكيد الاطلاع</button></article>)}</div> : <EmptyState icon={CalendarDays} title="لا توجد زيارات مجدولة" body="عند جدولة زيارة فنية ستظهر تفاصيلها هنا." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
+            {page === 'visits' && <PageSection title="الزيارات الفنية" subtitle={isStaff ? 'أنشئ موعدًا لمعلم محدد، ثم أضف التغذية الراجعة بعد قبول الزيارة.' : 'راجع هدف الزيارة وأرسل قبولك أو اعتذارك عن الموعد.'}>{session ? profile?.role === 'admin' || profile?.role === 'teacher' ? <VisitWorkflow isAdmin={isStaff} visits={visits} teachers={teachers} teacherNames={teacherNames} busy={visitBusy} onCreate={createTechnicalVisit} onRespond={respondToTechnicalVisit} onFeedback={addTechnicalVisitFeedback} /> : <EmptyState icon={ShieldCheck} title="الزيارات متاحة للمعلمين والإدارة" body="هذا الحساب لا يملك دورًا مسموحًا بعرض الزيارات." /> : <LoginPrompt onClick={() => setShowLogin(true)} />}</PageSection>}
             {page === 'admin' && <PageSection title="لوحة الإدارة" subtitle="مؤشرات الأعمال ومواعيدها وسجل أحدث الإجراءات.">{profile?.role === 'admin' && profile.is_active ? <><AdminDashboard summary={adminSummary} activities={recentActivity} actorNames={reviewerNames} entityNames={adminEntityNames} onOpenSubmissions={(status) => { setSubmissionFilters({ ...submissionFilters, status }); setPage('submissions'); }} onOpenTasks={() => { setAdminTaskFilter('overdue'); setPage('tasks'); }} onRefresh={refresh} refreshing={refreshing} /><AdminAnnouncements userId={session.user.id} /><section className="panel admin-recent-panel"><div className="panel-heading"><div><span className="eyebrow">الأعمال الحديثة</span><h2>آخر التسليمات</h2><p>عاين المرفق أو أرسل قرار المراجعة وملاحظته من هنا.</p></div><button className="text-button" onClick={() => setPage('submissions')}>عرض سجل التسليمات <ArrowLeft size={15} /></button></div><ReviewQueue items={submissions.filter((item) => item.status !== 'draft').slice(0, 5)} filesBySubmission={filesBySubmission} fileLoadError={submissionFilesUnavailable} teacherNames={teacherNames} teacherProfiles={teacherProfiles} tasks={tasks} versionGroups={versionGroups} serviceNames={serviceNames} taskNames={taskNames} reviewHistoryBySubmission={reviewHistoryBySubmission} latestRevisionByParent={latestRevisionByParent} isStaff={isStaff} onReview={reviewSubmission} compact /></section></> : <EmptyState icon={ShieldCheck} title="هذه الصفحة للإدارة" body="يلزم حساب إدارة نشط للوصول إلى المؤشرات." />}</PageSection>}
             {page === 'teachers' && (profile?.role === 'admin' && profile.is_active ? <TeacherAdmin teachers={teachers} loading={refreshing} creating={creatingTeacher} updating={updatingTeacher} archivingId={archivingTeacherId} credentials={teacherCredentials} onCreate={createTeacher} onUpdate={updateTeacher} onSetActive={setTeacherActive} onDismissCredentials={() => setTeacherCredentials(null)} /> : <PageSection title="إدارة المعلمين" subtitle="إدارة الحسابات متاحة للمدير النشط فقط."><EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط للوصول إلى سجل المعلمين." /></PageSection>)}
             {page === 'teacher-follow-up' && <PageSection title="ملف متابعة المعلم" subtitle="بيانات المعلم وتسليماته والتزاماته في مكان واحد.">{profile?.role === 'admin' && profile.is_active ? <TeacherFollowUp teachers={teachers} tasks={tasks} assignees={taskAssignees} submissions={submissions} services={serviceOptions} onOpenSubmission={(item) => { setSubmissionFilters({ ...submissionFilters, teacherId: item.teacher_id }); setPage('submissions'); }} /> : <EmptyState icon={ShieldCheck} title="غير مصرح" body="يلزم حساب إدارة نشط." />}</PageSection>}
